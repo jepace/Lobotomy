@@ -33,9 +33,35 @@ class BadHeadingsUnit(unittest.TestCase):
         bad = agent._bad_headings("# Cybersecurity\n\ntext\n", "Cybersecurity")
         self.assertEqual(bad, [])
 
-    def test_leading_date_refused(self):
-        bad = agent._bad_headings("## 2026 Outbreak\n\ntext\n", "Some Page")
+    def test_a_leading_date_is_a_NAMED_EVENT_and_is_allowed(self):
+        """**This test asserted the opposite and the rule was reversed deliberately.**
+        Asked: *"Why wouldn't 2026 Midterm Elections be a valid topic, and I know 'Midterm
+        Elections' aren't better."* Both halves hold. The blanket refusal was a proxy for
+        section proliferation that caught 3 of the 11 sections that prompted it, and it
+        pushed the model toward a name that cannot hold two campaigns. Kept as a test
+        rather than deleted, so the reversal is on the record where the old assertion was.
+        """
+        for heading in ("## 2026 Outbreak", "## 2026 Midterm Elections",
+                        "## 2026 Senate Campaign", "## 1976 Chowchilla Kidnapping",
+                        "## 2025-2026 Session"):
+            with self.subTest(heading=heading):
+                self.assertEqual(agent._bad_headings(f"{heading}\n\ntext\n", "Some Page"),
+                                 [])
+
+    def test_a_bare_year_is_not_a_name(self):
+        """"## 2026" names no subject, so the exemption requires a word after the year."""
+        bad = agent._bad_headings("## 2026\n\ntext\n", "Some Page")
         self.assertEqual([r for _, r in bad], ["names a date"])
+
+    def test_a_date_that_is_a_QUALIFIER_is_still_refused(self):
+        """The half of the rule that was always right: a date bolted onto a standing
+        topic. The trailing parenthetical form is absorbed on the write paths rather than
+        refused, which `_absorb_date_qualifiers` tests cover; this is the unit view."""
+        for heading in ("## Q3 2026 Results", "## Current Standing (May 2026)",
+                        "## Fiscal Challenges (2026)"):
+            with self.subTest(heading=heading):
+                bad = agent._bad_headings(f"{heading}\n\ntext\n", "Some Page")
+                self.assertEqual([r for _, r in bad], ["names a date"])
 
     def test_heading_link_refused(self):
         bad = agent._bad_headings(
@@ -64,7 +90,13 @@ class BadHeadingsUnit(unittest.TestCase):
 # Bad headings to try to introduce, and a substring of the refusal that identifies why.
 _BAD_HEADINGS = [
     ("repeats title", "## Widgets", "repeats the page title"),
-    ("names a date", "## 2026 Widget Recall", "names a date"),
+    # A date used as a QUALIFIER, which is the half of the rule that survived. It was
+    # "## 2026 Widget Recall" — a leading date, which is a named event and allowed now.
+    # **That change exposed a fixture dependency worth recording:** every case here builds
+    # a page titled "Widgets", and the create_file loop only avoided a duplicate-title
+    # refusal because the dated case failed before writing anything. A subTest that
+    # succeeds where its predecessor used to fail is how shared fixture state surfaces.
+    ("names a date", "## Q3 2026 Results", "names a date"),
     ("contains a link", "## [Widgets](../entities/widgets.md)", "contains a markdown link"),
 ]
 
@@ -204,10 +236,13 @@ class HeadingRuleDelta(TempWikiTestCase):
         self.w.read("wiki/entities/widgets.md")
         before = p.read_text(encoding="utf-8")
         body_only = before.split("---\n", 2)[2]
-        new_body = body_only + "\n## 2026 Widget Recall\n\nA new recall happened.\n"
+        # A date used as a qualifier. It was "## 2026 Widget Recall" — a leading date,
+        # which is now a named event and allowed; the property under test is the DELTA
+        # rule, so the fixture just needs a heading that is still refused.
+        new_body = body_only + "\n## Q3 2026 Widget Recalls\n\nA new recall happened.\n"
         result = agent._update_file("wiki/entities/widgets.md", new_body)
         self.assertTrue(result.startswith("Error:"), result)
-        self.assertIn("2026 Widget Recall", result)
+        self.assertIn("Q3 2026 Widget Recalls", result)
         self.assertNotIn("Legacy Notes", result)
         self.assertEqual(p.read_text(encoding="utf-8"), before)
 

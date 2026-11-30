@@ -92,7 +92,7 @@ class ShrinkGuardTest(TempWikiTestCase):
     def test_allow_shrink_still_refuses_a_dated_heading(self):
         r = agent.TOOL_FNS["update_section"]({
             "path": "wiki/entities/mark-carney.md", "section": "Positions",
-            "content": "Short.\n\n## 2026 Outbreak\n\nX.", "allow_shrink": True})
+            "content": "Short.\n\n## Q3 2026 Results\n\nX.", "allow_shrink": True})
         self.assertTrue(r.startswith("Error:"), "the heading rules were bypassed")
 
     def test_the_shrink_is_revertable(self):

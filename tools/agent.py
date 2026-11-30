@@ -2031,6 +2031,38 @@ _DATED_HEADING_RE = re.compile(
     r"(?:uary|ruary|ch|il|e|y|ust|tember|ober|ember)?\b[ ,]+\d",
     re.IGNORECASE)
 
+# **A heading that OPENS with a year is a named event, and refusing it was wrong.** Asked
+# directly: *"Why wouldn't 2026 Midterm Elections be a valid topic, and I know 'Midterm
+# Elections' aren't better. What problem are we trying to solve with the date stuff and is
+# there a better way to go about that?"* Both halves of that are right.
+#
+# The rule it removes was a PROXY for section proliferation — one article producing a
+# heading per headline — and measured against the eleven sections that prompted it, the
+# proxy catches three: one dated, two with "Recent". **Eight of eleven had neither**
+# (Leadership, Legal Challenges, Political Treatment x2, Election Reporting, Political
+# Advertising Role, State Legislative Initiatives, Contemporary Political Proposals), so
+# the rule missed the majority of the thing it existed for while refusing names that are
+# correct. `_session_new_sections` is the guard that actually addresses it.
+#
+# **And the refusal pushed toward a WORSE name, which is the user's point.** Told to drop
+# the year, the model writes "## Senate Campaign" — which cannot hold two campaigns, so the
+# next ingest either overwrites it or adds a second undated section beside it. The refusal
+# made the pile more likely, not less.
+#
+# **The rule's own justification argues the other way.** It said a section "is revised in
+# place forever", which is true of "## Recent Developments" — nothing revises it and it
+# claims to be current for ever — and false of "## 2026 Midterm Elections", which is about
+# a bounded event and is correct for ever BECAUSE it carries the year. `_TRAILING_DATE_RE`'s
+# comment below had already conceded the distinction ("in '2026 Outbreak' the date is the
+# subject, and stripping it would leave 'Outbreak', which names nothing") and then refused
+# it anyway.
+#
+# The seam is POSITION, which the absorber already used: a trailing "(2026)" is a qualifier
+# bolted onto a standing topic and is dropped; a leading year is part of a proper name and
+# is kept. A year with nothing after it is not a name — "## 2026" names no subject — so at
+# least one more word is required.
+_NAMED_EVENT_HEADING_RE = re.compile(r"^(?:19|20)\d{2}(?:\s*[-–—]\s*(?:19|20)\d{2})?\s+\S")
+
 # A heading naming RECENCY rather than a subject: "Recent Developments", "Latest News",
 # "Current Updates". This is the dated-heading mistake with the date left implicit, and it
 # is worse: "## 2026 Senate Campaign" at least says which year it froze at, while "Recent
@@ -2046,6 +2078,69 @@ _RECENCY_HEADING_RE = re.compile(
     r"(?:developments?|controversies|controversy|news|updates?|events?|happenings|"
     r"headlines|activity|activities|items?|additions?)\s*$",
     re.IGNORECASE)
+
+#: New sections one session may create on one EXISTING page before it is refused. Two is
+#: an article that genuinely opened a subject the page lacked; three from one article is
+#: the pile.
+_NEW_SECTIONS_PER_PAGE = 2
+
+
+def _new_section_budget(path: str, section: str, existing: "list") -> "tuple":
+    """Refuse the Nth new section this session has added to one page. Returns (refusal, note).
+
+    **This is what the dated-heading refusal was reaching for and could not see.** Measured
+    on the ingest that prompted it: one article created ELEVEN new sections on existing
+    pages, and of those, one carried a date and two carried "Recent" — so the name-shaped
+    rules caught three and **eight walked through** (Leadership, Legal Challenges, Political
+    Treatment x2, Election Reporting, Political Advertising Role, State Legislative
+    Initiatives, Contemporary Political Proposals). None of those eight is a bad NAME. The
+    defect is the count, so the count is what this measures.
+
+    Scoped per PAGE per session, not per wiki and not for ever: a page legitimately grows
+    sections over its life, and two different articles each adding one is exactly how it
+    should. What is wrong is one article turning one page into a changelog of headings.
+
+    **It REFUSES rather than reporting, which `append_section`'s own duplicate-name note
+    deliberately does not** — and the difference is that this refusal can name a move that
+    works. The duplicate-name case cannot: deciding that "Political Stances" and
+    "Positions" are one subject is a judgement, and a refusal would have no escape hatch.
+    Here the alternatives are concrete and already exist — an existing section, a timeline
+    entry, or a page of the event's own — so the model has somewhere to go. The budget is
+    per page, so the escape hatch of last resort is a different page, which is usually the
+    right answer anyway.
+    """
+    try:
+        seen = _ctx()._session_new_sections
+    except Exception:
+        return None, ""
+    n = seen.get(path, 0)
+    if n < _NEW_SECTIONS_PER_PAGE:
+        # The second one says so. A warning that arrives WITH the write is cheap; the model
+        # is about to decide where the next paragraph goes and this is what it needs then.
+        if n == _NEW_SECTIONS_PER_PAGE - 1:
+            return None, (
+                f"\n\nNOTE: that is the {n + 1}nd new section this session has created on "
+                f"{path}. One more will be refused. A page that gains a heading per "
+                f"article becomes a changelog of headings — if more of this article "
+                f"belongs here, put it in a section that already exists, or give the "
+                f"event its own page.")
+        return None, ""
+    return (
+        f"Error: append_section refused — this session has already created "
+        f"{n} new sections on {path}, and this would be another. One article should not "
+        f"restructure a page.\n\n"
+        f"That is the pile this guard exists to stop: an observed ingest created eleven "
+        f"new sections on existing pages from a single article, and a page with a heading "
+        f"per article is a changelog wearing section headings.\n\n"
+        f"Do one of these instead:\n"
+        f"  1. Put it in a section that is already there → update_section(path, "
+        f"section=…, content=…). The page has: {', '.join(existing) or '(none)'}.\n"
+        f"  2. One entry in an unfolding sequence → add_timeline_entry(path, date, text).\n"
+        f"  3. The event is the SUBJECT rather than this page being a participant in it → "
+        f"give it its own page with create_file. That is the only thing the autolinker can "
+        f"link, so it is findable from every page that mentions it, for ever.\n\n"
+        f"The text is not wasted — every option above keeps it."), ""
+
 
 _OPENER = {"entity": "Overview", "concept": "Definition"}
 
@@ -2066,12 +2161,15 @@ def _bad_headings(body: str, title: str) -> "list[tuple]":
                              and update_section are asked for "Atheism" and do not find
                              it. The autolinker cannot cause this (it skips heading lines
                              outright), so a heading link is always hand-written.
-      names a date           "## Current Standing (May 2026)". LOBOTOMY.md Step 5 already
-                             forbids these in prose and 365 pages have one anyway, which
-                             is the usual sign that an instruction needs a guard behind
-                             it. A dated heading is a changelog entry wearing a heading:
-                             nothing ever updates it, and the next ingest adds another
-                             beside it instead of revising what is there.
+      names a date           "## Current Standing (May 2026)" — a date used as a
+                             QUALIFIER on a standing topic. A heading that OPENS with a
+                             year is exempt, because there the date is the subject's
+                             name: "## 2026 Midterm Elections" is about a bounded event
+                             and stays correct for ever, where "## Midterm Elections"
+                             cannot hold two of them. See _NAMED_EVENT_HEADING_RE for why
+                             that exemption replaced a blanket refusal, and
+                             _session_new_sections for the guard that addresses what the
+                             blanket one was aimed at.
       names recency          "## Recent Developments". The dated-heading mistake with the
                              date left implicit, and worse: a dated heading at least says
                              which year it froze at. A recency QUALIFIER is required — a
@@ -2090,7 +2188,8 @@ def _bad_headings(body: str, title: str) -> "list[tuple]":
             bad.append((name, "repeats the page's own title"))
         elif _MD_LINK_RE.search(name):
             bad.append((name, "contains a link"))
-        elif _DATED_HEADING_RE.search(name):
+        elif (_DATED_HEADING_RE.search(name)
+                and not _NAMED_EVENT_HEADING_RE.match(name)):
             bad.append((name, "names a date"))
         elif _RECENCY_HEADING_RE.match(name):
             bad.append((name, "names recency"))
@@ -2210,8 +2309,10 @@ def _bad_heading_error(tool: str, bad: "list[tuple]", title: str,
                 f"  '{name}' — names recency, not a subject. It is a changelog: nothing "
                 f"will ever revise it, the next ingest adds its own news underneath, and "
                 f"in a year the heading still claims to be current. Name the SUBJECT of "
-                f"the material instead — what it is about, with no date and no "
-                f"'Recent'/'Latest'/'Current' in front of it. If the material is one "
+                f"the material instead — what it is about, with no "
+                f"'Recent'/'Latest'/'Current' in front of it. A year is allowed when it "
+                f"is part of the event's name ('2026 Midterm Elections'); it is the "
+                f"recency word that makes a changelog. If the material is one "
                 f"entry in an unfolding sequence it is a Timeline entry "
                 f"(add_timeline_entry); if it is a story in its own right, give it its "
                 f"own page with create_file.")
@@ -3007,11 +3108,12 @@ def _summary_accretion_refusal(tool: str, path: str, section: str,
             f"Stop sending this call.\n\n"
             f"Do this instead, now:\n\n"
             f"    append_section(path='{path}', section='<name>', text='<your sentence>')\n\n"
-            f"where <name> describes the SUBJECT and contains no year, no date and no "
-            f"'Recent'/'Latest'/'Current' — 'Senate Campaign', not '2026 Senate "
-            f"Campaign'; 'Public Health', not '2026 Outbreak' and not 'Recent "
-            f"Developments'. A dated or recency heading is refused by a different rule "
-            f"and costs you another round.\n\n"
+            f"where <name> describes the SUBJECT. A year may be part of it when the "
+            f"year is part of the event's NAME — '2026 Senate Campaign' is fine, and is "
+            f"better than 'Senate Campaign', which cannot hold two of them. What IS "
+            f"refused is a date used as a qualifier on a standing topic ('Fiscal "
+            f"Challenges (2026)', which is silently shortened) and a recency heading "
+            f"('Recent Developments'), which nothing ever revises.\n\n"
             f"That call creates the section and always succeeds on a page that has no "
             f"heading of that name. Your text is not wasted."
             f"{_elsewhere}"
@@ -3043,11 +3145,12 @@ def _summary_accretion_refusal(tool: str, path: str, section: str,
         f"subject that the page has no section for → append_section(path, "
         f"section='<a name for that subject>', text=…). One article should not need "
         f"several new sections: an observed ingest created eleven, and a page with a "
-        f"section per news item is the pile this guard exists to prevent. The name must "
-        f"describe the subject and carry NO year, NO date and no "
-        f"'Recent'/'Latest'/'Current' — 'Senate Campaign', not '2026 Senate Campaign' or "
-        f"'Recent Developments' — or the heading rules refuse it and you lose another "
-        f"round."
+        f"section per news item is the pile this guard exists to prevent — the third new "
+        f"section this session creates on one page is REFUSED, so spend it carefully. "
+        f"The name must describe the subject; a year belongs in it only when the year is "
+        f"part of the event's name ('2026 Senate Campaign' is fine and beats 'Senate "
+        f"Campaign', which cannot hold two), never as a qualifier on a standing topic, "
+        f"and never 'Recent'/'Latest'/'Current' — those are refused and cost a round."
         f"{_elsewhere}"
     )
 
@@ -3604,6 +3707,7 @@ def _append_section(args: dict) -> str:
         new_body = body[:at].rstrip() + "\n\n" + addition + "\n\n" + body[at:].lstrip("\n")
         where = f"appended to '{section}'"
         _created_note = ""
+        _is_new_section = False
     else:
         # New section — place it before ## Sources, which is always rendered last.
         src_m = re.search(r"^#{1,6}[ \t]*Sources[ \t]*$", body, re.MULTILINE | re.IGNORECASE)
@@ -3623,6 +3727,12 @@ def _append_section(args: dict) -> str:
         # the write succeeds and the reply names what else is on the page, which is the
         # one thing the model did not have.
         _existing = [n for _lvl, n in _page_section_names(body, _fm_title(frontmatter))]
+        # How MANY this session has already created here, which is the defect the
+        # dated-heading rule was a proxy for and could not see.
+        _budget_refusal, _budget_note = _new_section_budget(path, section, _existing)
+        if _budget_refusal:
+            log.warning("append_section: refused %s '%s' — section budget spent", path, section)
+            return _budget_refusal
         if _existing:
             log.info("append_section: %s — created '%s' alongside %s",
                      path, section, ", ".join(_existing))
@@ -3634,6 +3744,8 @@ def _append_section(args: dict) -> str:
             )
         else:
             _created_note = ""
+        _created_note += _budget_note
+        _is_new_section = True
 
     _title = _fm_title(frontmatter)
     new_body, _renamed, _collided = _absorb_date_qualifiers(new_body, body, _title)
@@ -3665,6 +3777,15 @@ def _append_section(args: dict) -> str:
     _ctx()._session_stale_pages.add(wiki_rel)
     _atomic_write(p, new_content)
     _autolink_now(p)
+    # Counted only once the write has actually landed. Counting at the check would spend
+    # the budget on a call the heading rules went on to refuse, so a model correcting a
+    # heading name would find the budget gone for a section it never created.
+    if _is_new_section:
+        try:
+            _seen = _ctx()._session_new_sections
+            _seen[path] = _seen.get(path, 0) + 1
+        except Exception:
+            pass
     return (f"{where} in {path} (+{len(addition)} chars, page now {len(new_content)} bytes)"
             + _created_note)
 
@@ -4124,6 +4245,7 @@ def _ctx():
         t._session_progress_last = None
         t._routes_given = {}
         t._summary_refusals = {}
+        t._session_new_sections = {}
     return t
 
 
@@ -4150,6 +4272,9 @@ def init_session(inbox_path: str = "", inbox_url: str = "") -> None:
     t._session_progress_last = None
     t._routes_given = {}
     t._summary_refusals = {}
+    #: Sections this session has CREATED on each existing page — the measurable form of
+    #: "a heading per headline". See `_new_section_budget`.
+    t._session_new_sections = {}
 
 
 def _backfill_inbox_from_fetch(url: str, content: str) -> None:

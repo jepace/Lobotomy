@@ -49,10 +49,10 @@ class CollectedProblemsTest(TempWikiTestCase):
         agent.init_session()
         r = agent.TOOL_FNS["create_file"]({
             "path": "wiki/entities/y.md", "title": "y corp", "type": "entity",
-            "body": "## Background\n\nA.\n\n## Background\n\nB.\n\n## 2026 Outbreak\n\nC.\n"})
+            "body": "## Background\n\nA.\n\n## Background\n\nB.\n\n## Q3 2026 Cases\n\nC.\n"})
         self.assertIn("4 things need fixing", r)
         self.assertIn("repeats this heading", r)       # duplicate
-        self.assertIn("2026 Outbreak", r)              # dated heading
+        self.assertIn("Q3 2026 Cases", r)              # dated heading (a qualifier)
         self.assertIn("all lowercase", r)              # title
         self.assertIn("'## Overview'", r)              # opener
 

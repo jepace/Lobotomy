@@ -305,11 +305,23 @@ class RepeatedRefusalTest(TempWikiTestCase):
 class DatedHeadingTrapTest(TempWikiTestCase):
     """The refusal must not steer the model into a different guard.
 
-    From the same log: told to name a section for the subject, the agent chose
-    '2026 Senate Campaign' — refused by the date-in-heading rule — and spent another
-    round. That is principle 4's documented worst case, renaming one violation into
-    another, and here it is near-certain rather than unlucky: the material is dated by
-    definition, so the obvious name carries its year.
+    From the log that prompted this: told to name a section for the subject, the agent
+    chose '2026 Senate Campaign', the date-in-heading rule refused it, and that cost
+    another round — principle 4's documented worst case, renaming one violation into
+    another.
+
+    **THE TRAP WAS CLOSED FROM THE OTHER END, and that is what this class now records.**
+    The original fix was to warn the model off a dated name. Asked later *"Why wouldn't
+    2026 Midterm Elections be a valid topic, and I know 'Midterm Elections' aren't
+    better"*, the answer was that the rule itself was wrong: a heading opening with a year
+    names a bounded event and stays correct for ever, where the undated name cannot hold
+    two campaigns. So '2026 Senate Campaign' is accepted now and there is nothing to steer
+    around — which is a better fix than a warning, because a warning costs tokens on every
+    refusal for ever and this costs nothing.
+
+    The recency half of the trap is real and remains, which the last test here covers: a
+    model told to name a section for dated material still reaches for "Recent
+    Developments", and that IS refused.
     """
 
     OV = "Pete Ricketts is a Republican Senator from Nebraska."
@@ -327,21 +339,30 @@ class DatedHeadingTrapTest(TempWikiTestCase):
         return agent.TOOL_FNS["update_section"](
             {"path": self.p, "section": "Overview", "content": self.OV + self.NEWS})
 
-    def test_the_dated_heading_really_is_refused(self):
-        """The trap is real: this is what the agent actually tried."""
+    def test_the_name_the_agent_actually_tried_is_ACCEPTED_now(self):
+        """**This asserted the opposite.** It was the proof the trap existed; it is now the
+        proof the trap is gone, which is the only honest form for it to take — a suite
+        still demanding a refusal the code no longer makes is worse than no assertion."""
         r = agent.TOOL_FNS["append_section"](
             {"path": self.p, "section": "2026 Senate Campaign", "text": "Osborn runs."})
-        self.assertTrue(r.startswith("Error:"), r)
+        self.assertFalse(r.startswith("Error:"), r)
+        self.assertIn("2026 Senate Campaign",
+                      self.w.disk("entities/pete-ricketts.md"))
 
-    def test_the_first_refusal_warns_about_it(self):
+    def test_the_first_refusal_says_a_year_is_allowed_in_a_NAME(self):
+        """The menu has to respect the rules the other guards will apply to what it asks
+        for — and now that a named event is legal, telling the model to drop the year
+        would steer it to the worse name."""
         r = self._refusal()
-        self.assertIn("NO year", r)
         self.assertIn("2026 Senate Campaign", r)
+        self.assertNotIn("NO year", r)
+        self.assertIn("name", r.lower())
 
-    def test_the_escalated_refusal_warns_about_it_too(self):
+    def test_the_escalated_refusal_says_the_same(self):
         self._refusal()
         r = self._refusal()
-        self.assertIn("no year, no date", r)
+        self.assertNotIn("no year, no date", r)
+        self.assertIn("2026 Senate Campaign", r)
 
     def test_both_refusals_warn_about_a_recency_name_as_well(self):
         """The same trap one step along. A model told to name a section for dated material

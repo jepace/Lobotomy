@@ -101,7 +101,7 @@ class GuardsReachableThroughDispatchTest(TempWikiTestCase):
     def test_create_file_heading_guard_fires_through_dispatch(self):
         r = agent.TOOL_FNS["create_file"]({
             "path": "wiki/concepts/ebola.md", "title": "Ebola", "type": "concept",
-            "body": "## Definition\n\nA virus.\n\n## 2026 Outbreak\n\nCases rose.\n"})
+            "body": "## Definition\n\nA virus.\n\n## Q3 2026 Cases\n\nCases rose.\n"})
         self.assertTrue(r.startswith("Error:"), r)
 
     def test_create_file_opener_swap_absorbed_through_dispatch(self):

@@ -17,6 +17,12 @@ run nobody starts.
 It asserts nothing about whether a guard is CAUGHT; that still needs the real runner. It
 asserts only that each mutation can be applied at all, which is the precondition for the
 verdict meaning anything.
+
+**It fails spuriously if you run the suite WHILE `mutate.py` is running**, and that failure
+is indistinguishable from real rot: this module reads the tool files, which that runner is
+actively editing, so what it sees is the injected mutation. CLAUDE.md already says never to
+run two mutation processes or to edit a tool file mid-run — this is the same hazard from the
+test's side. Before believing a failure here, check `pgrep -f tests/mutate.py`.
 """
 import sys
 import unittest

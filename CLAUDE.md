@@ -1618,8 +1618,9 @@ Three principles, each learned expensively:
    full round trip (observed: 44 messages, 270KB, ~60s) and the model has to be able to act
    on it. An entity page opening with `## Definition` is one heading with the wrong name —
    renamed silently. `## Fiscal Challenges (2026)` is a standing heading with a date bolted
-   on — the date is dropped. `## 2026 Outbreak` names the event itself, so there is nothing
-   to strip and it is refused, pointing at `add_timeline_entry`.
+   on — the date is dropped. `## 2026 Outbreak` is NOT that: the date is the subject's own
+   name, so there is nothing to strip, and it is accepted (see the date-rule reversal
+   below).
 2. **On update paths, check the delta, not the page.** Only violations the edit
    *introduces* are refused. An earlier duplicate-heading guard checked the whole resulting
    page and deadlocked 176 real pages: the only edits that could have fixed them were the
@@ -1740,12 +1741,66 @@ refused, and **drop the menu** for the one call that always works. A menu is wha
 failed to act on.
 
 And option 1 **steered it into another guard** — told to name a section for the subject it
-chose `'2026 Senate Campaign'`, which the date-in-heading rule refuses, costing another
+chose `'2026 Senate Campaign'`, which the date-in-heading rule then refused, costing another
 round. That is principle 4's documented worst case, renaming one violation into another, and
-here it is near-certain rather than unlucky: this material is dated by definition, so the
-obvious name carries its year. Both refusals now say the name must carry no date, with the
-example. The lesson generalises — **a refusal that tells the model to write something new
-has to respect the rules the OTHER guards will apply to it.**
+here it was near-certain rather than unlucky: this material is dated by definition, so the
+obvious name carries its year. The lesson generalises — **a refusal that tells the model to
+write something new has to respect the rules the OTHER guards will apply to it.**
+
+**The first fix was to warn the model off a dated name, and the better one was to delete the
+rule** (`_NAMED_EVENT_HEADING_RE`, `_new_section_budget`). Asked *"Why wouldn't 2026 Midterm
+Elections be a valid topic, and I know 'Midterm Elections' aren't better. What problem are we
+trying to solve with the date stuff and is there a better way to go about that?"* — and both
+halves of that are right.
+
+**Counted against the eleven sections that prompted the rule, the date test catches three:**
+one dated, two with "Recent". The other eight — Leadership, Legal Challenges, Political
+Treatment ×2, Election Reporting, Political Advertising Role, State Legislative Initiatives,
+Contemporary Political Proposals — have perfectly ordinary names and sailed through. So it
+missed the majority of the thing it existed for **and** refused names that are correct: a
+politician's page is structured exactly as "## 2026 Senate Campaign", and the undated name
+cannot hold two campaigns, so the refusal made the pile MORE likely. The rule's own
+justification said a section "is revised in place for ever" — true of "## Recent
+Developments", and false of a heading naming one bounded event, which is correct for ever
+*because* it carries the year.
+
+The seam is POSITION, which the absorber already used: a trailing `(2026)` is a qualifier
+bolted onto a standing topic and is dropped; a **leading** year is part of a proper name and
+is kept. A bare `## 2026` is not a name, so a word after the year is required.
+
+**What replaces it measures the count, because the count was always the defect**
+(`_NEW_SECTIONS_PER_PAGE = 2`). Two new sections on one page in one session is an article
+that genuinely opened a subject the page lacked; the **third is refused**, and the second
+says so in the reply, where it is cheap and arrives just as the model decides where the next
+paragraph goes. Scoped per page per session: a page legitimately grows sections over its
+life and two articles each adding one is how that should happen, so what is wrong is one
+article turning one page into a changelog of headings.
+
+It **refuses** rather than reporting, which `append_section`'s duplicate-name note
+deliberately does not — and the difference is principle 4. The duplicate-name case cannot
+name a move, because deciding that "Political Stances" and "Positions" are one subject is a
+judgement; here the alternatives are concrete and already exist (an existing section, a
+timeline entry, a page of the event's own), and the budget being per PAGE means the escape
+hatch of last resort is a different page, which is usually the right answer anyway.
+
+The count is spent only once a write LANDS. Charging it at the check would spend the budget
+on a call the heading rules went on to refuse, so a model correcting a heading name would
+find the budget gone for a section it never created.
+
+**Three consequences had to be chased, and the third is the one worth copying.** Both
+accretion refusals told the model a section name must carry no date — now wrong advice, and
+advice that steers toward the worse name, so both were rewritten. `LOBOTOMY.md`'s rule 3 was
+split into the qualifier half and the new budget. And **sixteen tests failed**, of which
+three asserted the old behaviour and were rewritten to record the reversal rather than
+deleted (`test_leading_date_refused` became
+`test_a_leading_date_is_a_NAMED_EVENT_and_is_allowed`; `DatedHeadingTrapTest`'s proof the
+trap existed became the proof it is gone) — a suite still demanding a refusal the code no
+longer makes is worse than no assertion.
+
+One fixture fault fell out, and it is a shape to watch: `test_heading_rules`' create loop
+builds every case with the title "Widgets", and it only avoided a duplicate-title refusal
+because the dated case failed before writing anything. **A subTest that starts succeeding
+where its predecessor used to fail is how shared fixture state surfaces.**
 
 **Then a whole ingest was measured and the menu turned out to be ranked backwards.** Asked
 *"happy with this run?"* over a production log; counted: **82 tool calls, 36 refused
@@ -1822,9 +1877,10 @@ happened, or a participant in it?**
 
 One trap closed with it: a model freshly refused for the dated HEADING `## 2026 Senate
 Campaign` will over-generalize and decline to name the event at all, so the schema says
-outright that a page TITLE may carry a date — "2026 Irkutsk Plague Outbreak" is fine. The
-heading rule exists because a section is revised in place forever; a page is about one thing
-that happened once.
+outright that a page TITLE may carry a date — "2026 Irkutsk Plague Outbreak" is fine. **That
+asymmetry is gone now that a leading-date HEADING is accepted too**, and the trap with it;
+the entry is kept because the over-generalisation it describes is what a blanket refusal
+does to a model, whatever the rule is about.
 
 **The sentence splitter was the fiddly part.** "U.S. Senate" split in two and the fragment
 then opened with a capital, so no heuristic about the FOLLOWING text could repair it — the
@@ -3303,7 +3359,7 @@ refusal costs a round; reading it in the schema costs nothing.
 - **`wiki/log.md` is append-only** — written by `_auto_write_log_entry` at `done()`; `update_file` refuses it.
 - **No `[[wikilink]]` syntax** — standard relative markdown links only.
 - **`create_file` for new pages, `update_file` for existing ones** — `create_file` auto-fills `created`/`updated`; `update_file` restores system-owned fields (`created`, `raw_source`, `type`) from disk.
-- **Headings are plain text.** No links in them, no dates naming the section, no heading repeating the page's own title.
+- **Headings are plain text.** No links in them, no heading repeating the page's own title, and no date used as a QUALIFIER on a standing topic (a trailing "(2026)" is dropped for you). A heading that OPENS with a year is a named event and is fine — "## 2026 Midterm Elections" beats "## Midterm Elections", which cannot hold two. What limits a page becoming a changelog of headings is the per-session budget, not the name: the third new section one session creates on one page is refused.
 - **Every page opens with `# {title}`; sections are `##`.** `ensure_h1` adds the H1 in `create_file`, restores it in `update_file` and backfills it in `heal_pages` — it is derivable from `title:`, so it is filled in rather than demanded. The file carries it because the wiki must read correctly in any markdown viewer; `render_md` and `render_md_shareable` strip it because the web templates print the title themselves. Level-1 headings are skipped by `_page_section_names` and exempted by `_bad_headings`, so the H1 is not a section and never trips the title rule — but a *section* written as `# Overview` is then **invisible to every listing while still being readable and writable.** (This entry used to claim such a section "can never be read or edited by the section tools". Measured: `read_section` finds it and `update_section` rewrites it. The real failure is quieter and worse — it is missing from the `read_file` outline, from the "other sections on this page" hints and from `section_inventory.py`, and `_bad_headings` exempts it so nothing reports it, so the page holds content its own map denies.) `heal_pages` therefore demotes a stray level-1 heading to `##` via `demote_stray_h1s` — one right answer, so it is absorbed. It skips the first heading, which is the page's own H1, and skips fenced code blocks, where `#` is a shell comment and not a heading; an H1 repeating the page title is reported rather than demoted, since demoting it would manufacture a `## <page title>` the heading rules refuse. Observed on `artificial-intelligence.md`, which carried `# Applications` and `# Current Debates & Challenges`: asked to reorganize it, the model planned from an outline naming neither of the page's two largest sections.
 - Internal wiki links use paths relative to the page's location: `../entities/foo.md` from `wiki/sources/`.
 - File names: `lowercase-hyphenated-slugs.md`. Source slugs encode `{author-or-org}-{year}-{short-title}`.

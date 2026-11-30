@@ -387,9 +387,24 @@ MUTATIONS = [
      '        if s["generated"] or s["is_title"] or _section_rewritable(s["chars"]):\n            continue',
      '        if True:\n            continue',
      "tools/page_report.py"),
-    ("heading-rule: date",
-     '        elif _DATED_HEADING_RE.search(name):\n            bad.append((name, "names a date"))',
+    ("heading-rule: a date used as a qualifier",
+     '        elif (_DATED_HEADING_RE.search(name)\n'
+     '                and not _NAMED_EVENT_HEADING_RE.match(name)):\n'
+     '            bad.append((name, "names a date"))',
      '        elif False:\n            bad.append((name, "names a date"))'),
+    # The exemption is the half that was reversed, so it needs its own: dropping it
+    # restores a blanket refusal that costs a round and pushes toward a worse name.
+    ("heading-rule: a leading year is a named event and allowed",
+     "                and not _NAMED_EVENT_HEADING_RE.match(name)):",
+     "                and not False):"),
+    # And the budget is what the blanket rule was a proxy for: eight of the eleven
+    # sections that prompted it had no date in the name at all.
+    ("heading-rule: a third new section on one page is refused",
+     "        if _budget_refusal:\n            log.warning(",
+     "        if False:\n            log.warning("),
+    ("heading-rule: the new-section count is only spent on a successful write",
+     "    if _is_new_section:\n        try:\n            _seen = _ctx()._session_new_sections",
+     "    if False:\n        try:\n            _seen = _ctx()._session_new_sections"),
     # Five doors into the reading list each had their own copy of the capture, and every
     # bug in that family came from the copies disagreeing.
     ("capture: one duplicate comparison for every door",
@@ -1571,8 +1586,11 @@ MUTATIONS = [
     # Option 1 steered the agent into the date-in-heading rule: told to name a section it
     # chose '2026 Senate Campaign'. Principle 4's worst case, renaming one violation
     # into another.
-    ('summary: the refusal warns that the new heading must carry no date',
-     '            f"where <name> describes the SUBJECT and contains no year, no date and no "',
+    # It used to warn the model off a dated name; the rule it was warning about is gone,
+    # so the escalated refusal now has to say a year IS allowed in an event's name — or it
+    # steers the model to "Senate Campaign", which cannot hold two campaigns.
+    ('summary: the refusal says a year is allowed in an event name',
+     '            f"where <name> describes the SUBJECT. A year may be part of it when the "',
      '            f"where <name> is up to you. ("'),
     # Every example was a slow-burning event — outbreak, election, trial — so a single
     # day's remark read as not qualifying, and the most consequential claim in a source

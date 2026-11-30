@@ -151,13 +151,22 @@ class WritePathsTest(unittest.TestCase):
             {"path": p, "section": "Senate Campaign", "text": "Osborn runs."})
         self.assertFalse(ok.startswith("Error:"), ok)
 
-    def test_the_refusal_does_not_steer_into_the_dated_heading_rule(self):
+    def test_the_refusal_does_not_steer_into_another_guard(self):
         """The trap this project keeps rediscovering: a refusal that tells the model to
-        write something new has to respect the rules the OTHER guards will apply to it."""
+        write something new has to respect the rules the OTHER guards will apply to it.
+
+        It used to assert the refusal said "no date", because a dated heading was refused
+        too. That rule is gone — a year that is part of an event's name is accepted — so
+        the refusal must now say the opposite, or it steers the model away from the better
+        name. The property is unchanged; what satisfies it inverted.
+        """
         p = self._page()
         r = agent.TOOL_FNS["append_section"](
             {"path": p, "section": "Latest News", "text": "Osborn runs."})
-        self.assertIn("no date", r)
+        self.assertNotIn("no date", r)
+        self.assertIn("year is allowed", r)
+        # And it still names the recency word as the thing that is wrong.
+        self.assertIn("Recent", r)
 
     def test_update_section_refuses_a_heading_it_introduces(self):
         p = self._page(body="## Overview\n\nA senator.\n\n## Career\n\nHe served.\n")

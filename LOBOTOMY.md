@@ -227,26 +227,37 @@ that breaks them, so it costs a round-trip to discover them the hard way:
 2. **No section named after its own page.** "## Cybersecurity" on the Cybersecurity page:
    the whole page is about that subject, so it cannot also be one section of itself. That
    text goes under Overview, or under a heading describing what it actually covers.
-3. **No section named after a date.** "## Q3 2026 Results", "## 2026 Outbreak".
-   Sections are permanent and get revised in place; a dated one is a changelog entry
-   nothing will ever update, and the next ingest adds another beside it. Put the material
-   in the standing section it belongs to and say *when* in the prose. If the page is about
-   an unfolding event, the material is a Timeline entry — call `add_timeline_entry`
-   instead. That is what this rule is pushing you toward.
+3. **No date used as a QUALIFIER on a standing heading.** "## Q3 2026 Results",
+   "## Fiscal Challenges (2026)", "## Role and Context in 2026". A trailing date is
+   dropped for you rather than refused, leaving "Fiscal Challenges" and "Role and
+   Context" with the body untouched — write the standing name yourself and save the
+   rewrite. The rename is skipped, and the write refused, when the page already has a
+   section of that name: that is a merge, and the refusal names the section to merge into.
 
-   **A heading that names recency is the same mistake with the date left implicit, and is
-   refused too**: "## Recent Developments", "## Latest News", "## Current Updates". It is
-   worse than a dated heading, which at least records which year it froze at — a section
-   called "Recent Developments" claims to be current forever, nothing revises it, and the
-   next ingest adds its own news underneath. Name the *subject* of the material. A bare
+   **A year that is part of the event's NAME is fine, and is often the better name.**
+   "## 2026 Midterm Elections", "## 2026 Senate Campaign", "## 2026 Outbreak" — a heading
+   that opens with a year is naming one bounded thing, and it stays correct for ever
+   because it carries the year. "Senate Campaign" cannot hold two campaigns, so dropping
+   the year makes the page worse, not better. (This rule used to refuse these; it was a
+   proxy for a problem it mostly could not see, and rule 3b is the real one.)
+
+3b. **A third new section on one page in one session is refused.** Two is an article that
+   genuinely opened a subject the page lacked; three from one article is a page becoming a
+   changelog of headings — an observed ingest created **eleven** new sections on existing
+   pages from a single article, and most of them had perfectly ordinary names. The second
+   one warns you. When the budget is spent, the material goes in a section that already
+   exists, into `add_timeline_entry`, or onto a page of its own — and the third is usually
+   the right answer, since **a page is the only thing the autolinker can link**, so it is
+   findable from everywhere it is mentioned for ever, while a section is remembered only
+   where somebody put it.
+
+   **A heading that names recency is refused however few you have made**: "## Recent
+   Developments", "## Latest News", "## Current Updates". It is worse than a dated
+   heading, which at least records which year it froze at — a section called "Recent
+   Developments" claims to be current forever, nothing revises it, and the next ingest
+   adds its own news underneath. Name the *subject* of the material. A bare
    `## Controversies` or `## Events` is a subject and is perfectly fine; it is
    "Recent"/"Latest"/"Current"/"Ongoing" in front of it that makes a changelog.
-
-   A date *trailing* a standing heading — "Fiscal Challenges (2026)", "Role and Context
-   in 2026" — is dropped for you rather than refused, leaving "Fiscal Challenges" and
-   "Role and Context" with the body untouched. Write the standing name yourself and save
-   the rewrite. The rename is skipped, and the write refused, when the page already has a
-   section of that name: that is a merge, and the refusal names the section to merge into.
 4. **No markdown link in a heading.** `## Relation to [Christianity](../concepts/christianity.md)`.
    Headings are plain text. `read_section`, `update_section` and `append_section` all find
    a section by its heading text, so a link in one makes that section unreachable by name
