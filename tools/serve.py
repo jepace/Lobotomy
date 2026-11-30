@@ -3286,6 +3286,25 @@ def _api_key(key_name: str) -> str:
     return cfg_get("api", key_name, "").strip()
 
 
+#: Which credentials satisfy a route's requirement. **The curation key is a strict
+#: SUPERSET of the write key, and this is what makes that true rather than accidental.**
+#:
+#: Found by being asked *"how do i add both keys, or is it dumb that you made 2 keys for
+#: levels?"* — and the answer to the first half is that you cannot: a connector carries
+#: one header, so one key. The honest advice is therefore "present the curation key and
+#: you get everything", which sent me to check what happens when that is the ONLY key
+#: generated. Measured: `tools/list` advertised all eight tools and the five write-tier
+#: ones answered `501 NOT_CONFIGURED` for ever, because `/api/mcp/write` and its siblings
+#: check `mcp_key` by name. That is exactly the failure this file has a rule against — a
+#: tool that always refuses costs the model a call and the refusal names no move it can
+#: make — and it sits on the most likely path a reader of that advice takes.
+#:
+#: `push_key` is deliberately absent: it rides on a phone and in a browser bookmark and
+#: can only add a reading-list item, so nothing should widen it, and the whole point of
+#: separate secrets is that revoking one does not depend on another.
+_KEY_SUPERSETS = {"mcp_key": ("mcp_key", "curate_key")}
+
+
 def _api_auth(key_name: str = "push_key"):
     """
     Validate Bearer token for external API routes.
@@ -3301,8 +3320,12 @@ def _api_auth(key_name: str = "push_key"):
     `hmac.compare_digest`, because a plain `!=` leaks the key one character at a time to
     anyone who can measure the reply and these routes need no login.
     """
-    key = _api_key(key_name)
-    if not key:
+    # Accept the key this route names, plus any credential defined as its superset. Fails
+    # closed on the SET being empty rather than on one name: with only the curation key
+    # generated, demanding `mcp_key` by name answered 501 for a tool that was advertised
+    # and could have worked.
+    accepted = [k for k in _KEY_SUPERSETS.get(key_name, (key_name,)) if _api_key(k)]
+    if not accepted:
         return False, ({"error": f"API not configured — generate a key on /settings, or "
                                  f"set api.{key_name} in config.json",
                         "code": "NOT_CONFIGURED"}, 501)
@@ -3310,7 +3333,12 @@ def _api_auth(key_name: str = "push_key"):
     if not auth.startswith("Bearer "):
         return False, ({"error": "Authorization header required: Bearer <token>",
                         "code": "UNAUTHORIZED"}, 401)
-    if not hmac.compare_digest(auth[7:].strip(), key):
+    tok = auth[7:].strip()
+    # Every candidate is compared, and with compare_digest each time: returning early on
+    # the first match would still be constant-time per comparison, but `any()` over a
+    # generator would short-circuit and leak which key matched through timing. Summing the
+    # results keeps the work the same whichever one it was.
+    if not sum(hmac.compare_digest(tok, _api_key(k)) for k in accepted):
         return False, ({"error": "Invalid API key", "code": "FORBIDDEN"}, 403)
     return True, None
 

@@ -218,6 +218,72 @@ class TierTest(_Base):
                          {t["name"] for t in mcp_server.tools_for(_Stub())})
 
 
+class KeyHierarchyTest(_Base):
+    """The curation key is a strict SUPERSET of the write key, and that must be real.
+
+    Asked *"how do i add both keys, or is it dumb that you made 2 keys for levels?"* — and
+    the first half has a hard answer: you cannot add both, because a connector carries one
+    header. So the advice is "present the curation key and you get everything", which only
+    holds if the write routes accept it.
+
+    **They did not.** With only the curation key generated, `tools/list` advertised all
+    eight tools and the five write-tier ones answered `501 NOT_CONFIGURED` for ever, since
+    `/api/mcp/write` and its siblings check `mcp_key` by name. A tool that always refuses
+    costs the model a call and names no move it can make — the rule this project already
+    had — and it sat on the most likely path a reader of that advice takes.
+    """
+
+    def _read(self, key):
+        return self.c.get("/api/mcp/read", query_string={"path": "wiki/entities/acme.md"},
+                          headers={"Authorization": f"Bearer {key}"}).status_code
+
+    def _rename(self, key):
+        return self.c.post("/api/mcp/curate/rename", json={"path": "x", "new_path": "y"},
+                           headers={"Authorization": f"Bearer {key}"}).status_code
+
+    def test_the_curation_key_reaches_the_write_tier(self):
+        self.assertEqual(self._read(CURATE_KEY), 200)
+
+    def test_it_reaches_the_write_tier_even_as_the_only_key_configured(self):
+        """The reported shape: generate just the curation key and use it."""
+        self._keys = {"curate_key": CURATE_KEY}
+        self.assertEqual(self._read(CURATE_KEY), 200)
+        st, body = self.rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                             "params": {"name": "read_page",
+                                        "arguments": {"path": "wiki/entities/acme.md"}}},
+                            key=CURATE_KEY)
+        self.assertFalse(body["result"].get("isError"),
+                         "every advertised tool must be one the key can actually use")
+
+    def test_the_write_key_does_NOT_reach_curation(self):
+        """The hierarchy goes one way. This is the whole reason the second key exists:
+        revoking the ability to delete pages without revoking paragraph edits."""
+        self.assertEqual(self._rename(WRITE_KEY), 403)
+
+    def test_the_push_key_is_not_widened_by_any_of_this(self):
+        """It rides on a phone and in a bookmark and can only add a reading-list item."""
+        self._keys = {"mcp_key": WRITE_KEY, "curate_key": CURATE_KEY, "push_key": "phone"}
+        self.assertEqual(self._read("phone"), 403)
+        self.assertEqual(self._rename("phone"), 403)
+
+    def test_the_mcp_keys_do_not_reach_the_push_route(self):
+        """Separate secrets in both directions, or revoking one depends on the other."""
+        self._keys = {"mcp_key": WRITE_KEY, "curate_key": CURATE_KEY, "push_key": "phone"}
+        for key in (WRITE_KEY, CURATE_KEY):
+            with self.subTest(key=key):
+                r = self.c.post("/api/push", json={"url": "https://example.com/a"},
+                                headers={"Authorization": f"Bearer {key}"})
+                self.assertEqual(r.status_code, 403)
+
+    def test_it_still_fails_closed_when_the_whole_set_is_empty(self):
+        self._keys = {}
+        self.assertEqual(self._read(WRITE_KEY), 501)
+
+    def test_push_key_is_deliberately_absent_from_the_superset_map(self):
+        self.assertNotIn("push_key", self.serve._KEY_SUPERSETS)
+        self.assertEqual(self.serve._KEY_SUPERSETS["mcp_key"], ("mcp_key", "curate_key"))
+
+
 class ToolCallTest(_Base):
     def test_read_page_goes_through_the_real_route(self):
         text, is_error = self.call("read_page", {"path": "wiki/entities/acme.md"})

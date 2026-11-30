@@ -160,6 +160,17 @@ MUTATIONS = [
      "tools/serve.py"),
     # /mcp is the endpoint an account-level connector reaches: no file anywhere, no local
     # process, which is the only shape that works from a phone.
+    # Asked "how do i add both keys" — you cannot, a connector carries one header, so the
+    # curation key has to be a real superset or the write tools are advertised and answer
+    # 501 for ever to anyone who generated only that one.
+    ("mcpremote: the curation key satisfies the write tier",
+     '_KEY_SUPERSETS = {"mcp_key": ("mcp_key", "curate_key")}',
+     '_KEY_SUPERSETS = {}',
+     "tools/serve.py"),
+    ("mcpremote: auth fails closed on the whole accepted set",
+     "    if not accepted:",
+     "    if False:",
+     "tools/serve.py"),
     ("mcpremote: the endpoint fails closed with no key configured",
      '    if not write and not curate:\n        return None, ({"error": "MCP is not configured',
      '    if False:\n        return None, ({"error": "MCP is not configured',
@@ -1327,8 +1338,10 @@ MUTATIONS = [
      '    return fwd.split(",")[0].strip() or peer',
      'tools/serve.py'),
     ('api key: the comparison is constant time',
-     '    if not hmac.compare_digest(auth[7:].strip(), key):',
-     '    if auth[7:].strip() != key:',
+     # Re-anchored when _api_auth grew the superset set: `any()` over a generator would
+     # short-circuit and leak which key matched, so the guard is now the sum.
+     '    if not sum(hmac.compare_digest(tok, _api_key(k)) for k in accepted):',
+     '    if not any(tok == _api_key(k) for k in accepted):',
      'tools/serve.py'),
     # A tool line is written whether the call succeeded or was REFUSED. Ambiguous until
     # the path became a link; a link ASSERTS the page exists, so it became a false claim.

@@ -231,10 +231,21 @@
         <div style="margin-top:14px;">
           <label>Curation key <span class="hint" style="font-weight:normal;">(optional,
             higher privilege)</span></label>
+          {#- **"How do I add both keys?" — you don't, and the page used to imply you
+              might.** A connector carries one header, so one key, and the honest framing
+              is a choice rather than a pair. That question also turned up a bug: with
+              only this key generated, the write tools were advertised and answered 501
+              for ever, because the write routes checked `mcp_key` by name. The hierarchy
+              is real now (`_KEY_SUPERSETS`), so this key alone is a complete setup. -#}
           <div class="hint">Adds merge, rename and duplicate-finding — whole-wiki link
-            rewrites and page deletion. A separate key so you can revoke the ability to
-            delete pages without revoking the ability to fix a paragraph. Leave it unset
-            and those tools simply are not there.</div>
+            rewrites and page deletion. <strong>This key does everything the one above
+            does, plus those</strong>, so a connector carrying it is a complete setup on
+            its own.</div>
+          <div class="hint" style="margin-top:4px;">Two keys exist so you can revoke the
+            ability to delete pages without revoking the ability to fix a paragraph — not
+            so you use both at once. <strong>Pick one per connector:</strong> this one to
+            clean the wiki, the one above for reading and editing only. Leave this unset
+            and the curation tools are not offered at all.</div>
           <div id="curate-status" class="hint" style="margin-top:6px;">
             {% if curate_key %}Configured.{% else %}Not set — curation tools disabled.{% endif %}
           </div>
