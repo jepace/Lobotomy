@@ -41,6 +41,30 @@ def _ensure_config():
 _ensure_config()
 
 import agent
+import auth
+
+#: The password of the account `TempWiki` creates, for a test that wants to log in for
+#: real rather than forging `session["logged_in"]`.
+TEST_EMAIL = "test@example.invalid"
+TEST_PASSWORD = "harness-password-1234"
+
+_pw_hash = None
+
+
+def _test_account() -> dict:
+    """The account record every temp wiki starts with.
+
+    **The hash is computed once per process, deliberately.** `auth.create_user` runs
+    scrypt at n=16384, which is tens of milliseconds — fine once and several minutes
+    across a suite this size, since almost every module builds a TempWiki. The field
+    layout is `create_user`'s, so what tests run against is the shape the real signup
+    writes.
+    """
+    global _pw_hash
+    if _pw_hash is None:
+        _pw_hash = auth._hash(TEST_PASSWORD)
+    return {"email": TEST_EMAIL, "pw_hash": _pw_hash, "verified": True,
+            "created_at": "2026-01-01T00:00:00+00:00"}
 
 
 class TempWiki:
@@ -54,9 +78,15 @@ class TempWiki:
             w.read("wiki/entities/jd-vance.md")
     """
 
-    def __init__(self):
+    def __init__(self, account: bool = True):
         self._tmpdir = None
         self._saved_globals = {}
+        #: Whether to create the admin account inside the temp wiki. Default True,
+        #: because every route behind `require_login` needs one and the suite used to
+        #: borrow the DEVELOPER's — see `_bind_auth`. Pass False to test the first-run
+        #: setup flow, which currently has no coverage at all.
+        self._account = account
+        self._saved_auth_wiki = None
 
     def __enter__(self):
         self._tmpdir = tempfile.mkdtemp(prefix="lobotomy-test-")
@@ -80,6 +110,17 @@ class TempWiki:
         agent.WIKI_DIR = wiki
         agent.RAW_DIR = raw
         agent.HISTORY_DIR = wiki / ".history"
+
+        # 1b. auth.py's own WIKI_DIR. **This is the module the harness could not reach.**
+        # It built wiki/.user.json, .tokens.json and .login_log.json from a path captured
+        # at import, so every settings write and every login attempt from any test landed
+        # in the REAL tree, and the suite could not create auth state in isolation at all.
+        # The consequence was not subtle: a fresh container reported 132 failures and 9
+        # errors because `require_login` answers "this server needs setting up first"
+        # without wiki/.user.json, which is gitignored — so the suite silently depended on
+        # an artifact a developer happens to have. auth.py resolves these at call time
+        # now, which is what makes the rebind below possible.
+        self._bind_auth(wiki)
 
         # 2. Thread-local session state.
         agent.init_session()
@@ -124,7 +165,26 @@ class TempWiki:
         except (OSError, ValueError):
             return {}
 
+    def _bind_auth(self, wiki):
+        """Point auth.py at the temp wiki and give it an account.
+
+        Restoring `auth.WIKI_DIR` in `__exit__` matters as much as setting it: a test that
+        raises before cleanup would otherwise leave every later test in the process
+        writing into a deleted temp directory, and `_read` swallows FileNotFoundError, so
+        the symptom would be "the account vanished" rather than an error naming the cause.
+        """
+        self._saved_auth_wiki = auth.WIKI_DIR
+        auth.WIKI_DIR = wiki
+        if self._account:
+            # Written directly rather than through create_user, which would pay scrypt
+            # per test. Same fields, one hash per process.
+            auth._write(auth._user_file(), _test_account())
+            assert auth.user_exists(), "TempWiki: the temp account did not take"
+
     def __exit__(self, exc_type, exc, tb):
+        if self._saved_auth_wiki is not None:
+            auth.WIKI_DIR = self._saved_auth_wiki
+
         for k, v in self._saved_globals.items():
             setattr(agent, k, v)
         # Did anything write outside the temp tree while this test ran? Reported even when

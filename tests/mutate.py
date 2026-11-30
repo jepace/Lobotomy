@@ -158,6 +158,22 @@ MUTATIONS = [
      '    return f"wiki/{rel.as_posix()}", None',
      "    return path, None",
      "tools/serve.py"),
+    # auth.py built wiki/.user.json from a path captured at import, so no test could
+    # isolate auth state: writes hit the developer's real file, and a fresh container
+    # reported 132 failures because require_login needs a gitignored artifact.
+    ("auth: the account file follows the rebound wiki",
+     "def _user_file() -> Path:\n    return WIKI_DIR / \".user.json\"",
+     "_CAPTURED = WIKI_DIR / \".user.json\"\n\n\ndef _user_file() -> Path:\n    return _CAPTURED",
+     "tools/auth.py"),
+    ("auth: the harness gives the temp wiki its own account",
+     "            auth._write(auth._user_file(), _test_account())",
+     "            pass",
+     "tests/harness.py"),
+    ("auth: the harness restores auth's global on exit",
+     "        if self._saved_auth_wiki is not None:\n            auth.WIKI_DIR = self._saved_auth_wiki",
+     "        if False:\n            auth.WIKI_DIR = self._saved_auth_wiki",
+     "tests/harness.py"),
+
     # /mcp is the endpoint an account-level connector reaches: no file anywhere, no local
     # process, which is the only shape that works from a phone.
     # Asked "how do i add both keys" — you cannot, a connector carries one header, so the

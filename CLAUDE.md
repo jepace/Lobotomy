@@ -605,11 +605,27 @@ symptom are the same thing. `tests/test_browser_launcher.py` is the answer: it f
 chromium by walking the directory **without** the launcher's globs, so the check is not
 circular, and FAILS if one exists that `launch_chromium` cannot start.
 
-**Stated separately because it is not fixed here:** on a fresh container the suite reports
-**92 failures** that have nothing to do with the code — `wiki/.user.json` is gitignored,
-nothing in the suite creates it, and every route behind `require_login` answers *"This
-server needs setting up first."* Creating an admin account locally turns those 92 into 0.
-The suite depends on an artifact a developer happens to have.
+**A fresh container used to report ~130 failures that had nothing to do with the code,
+and the cause was one captured path** (`auth._user_file`, `TempWiki._bind_auth`).
+`wiki/.user.json` is gitignored, nothing in the suite created it, and every route behind
+`require_login` answers *"This server needs setting up first."* without it — so the suite
+silently depended on an artifact a developer happens to have, and creating an account
+locally was the workaround for three separate recordings of this entry.
+
+**Nothing in the suite could create one, which is the part that explains the rest.**
+`tools/auth.py` built its three files from a `WIKI_DIR` computed at import from its own
+location, and nothing rebound it, so this was the one module `TempWiki` could not reach.
+Two costs, and the second is the expensive one: every settings write and login attempt
+from any test landed in the REAL tree (measured — a smoke test of the MCP endpoint put two
+API keys into the developer's own account, and the harness's exit check is what noticed),
+and the suite could not set up auth state in isolation at all. Resolved at call time now,
+the harness rebinds it and writes a verified account per temp wiki, and **132 failures + 9
+errors became 0** with the file deleted. The scrypt hash is computed once per process
+rather than per test, which is why it costs nothing measurable.
+
+The count is worth keeping because it moved: recorded as 92, then 109, then 132. It is
+"how many tests touch a protected route", not a constant, so a dependency on a developer's
+artifact gets more expensive with every test added.
 
 **And then the bar those controls live in overlapped itself on a phone** (`.topbar-*`,
 `.status-filter`, `.more-btn`). Reported with a screenshot at iPhone width: *"This is
@@ -2582,13 +2598,14 @@ is actually involved — and the test that pinned the old wording was **moved ra
 deleted**, since the claim it protected (the page cannot set what belongs to another
 computer) is still true of that case.
 
-**Found while testing it, pre-existing, and not fixed here: `tools/auth.py` computes
-`WIKI_DIR` and `_USER_FILE` at import from its own location, and nothing rebinds them.**
-So `update_settings` from any test writes to the repository's REAL `wiki/.user.json` — the
-captured-path trap this file documents, in the one module `TempWiki` cannot reach. The
-harness caught it, which is what it is for; the new tests patch `_api_key` instead. It is
-also very likely the whole story behind the fresh-container failures recorded above, since
-every route behind `require_login` depends on that file existing.
+**Found while testing it: `tools/auth.py` computed `WIKI_DIR` and its three file paths
+at import, and nothing rebound them** — the captured-path trap this file documents, in the
+one module `TempWiki` could not reach. `update_settings` from any test therefore wrote the
+repository's REAL `wiki/.user.json`, and the harness caught it, which is what it is for.
+**Fixed in its own change** (see the Tests section): the paths resolve at call time, the
+harness rebinds them and supplies an account, and the fresh-container failures above went
+to zero. These tests still patch `_api_key` rather than writing settings, because what
+they are about is which key a route accepts, not where it is stored.
 
 **The budget four guards derive their thresholds from is the CALLER's, not `config.json`'s**
 (`output_budget_tokens`, `output_budget_chars`, `output_budget`,
@@ -2790,9 +2807,10 @@ including the runs that followed changes to `serve.py` itself. **The chromium-la
 shape a third time: a module that cannot import is dropped, and a drop is not a failure.**
 Two traps in fixing it: `pip` here targets a different interpreter from the `python3` that
 runs the suite (`python3 -m pip` is the only reliable form), and with flask present the
-run goes to **109 failures + 7 errors** purely from the gitignored `wiki/.user.json` — the
-fresh-container fragility already recorded above, confirmed and still unfixed. Creating a
-local account turns those into 0.
+run went to **109 failures + 7 errors** purely from the gitignored `wiki/.user.json` —
+the fresh-container fragility recorded above, which is **now fixed**: `auth.py` resolves
+its paths at call time and the harness supplies the account, so the suite passes with no
+developer artifact present.
 
 **`test_probe_logging`'s constant-time check was grepping for a variable name.** It
 asserted the literal `hmac.compare_digest(auth[7:].strip(), push_key)`, so renaming that

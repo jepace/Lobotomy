@@ -24,9 +24,35 @@ from pathlib import Path
 REPO_ROOT  = Path(__file__).resolve().parent.parent
 WIKI_DIR   = REPO_ROOT / "wiki"
 
-_USER_FILE    = WIKI_DIR / ".user.json"
-_TOKENS_FILE  = WIKI_DIR / ".tokens.json"
-_LOG_FILE     = WIKI_DIR / ".login_log.json"
+
+# **Resolved at CALL time, not bound at import, and that is a bug fix rather than a
+# style.** These were three module-level constants built from WIKI_DIR, which is the
+# captured-path trap CLAUDE.md documents -- except that here nothing could rebind them at
+# all, so this module was the one place `TempWiki` could not reach. Two costs, and the
+# second is the expensive one:
+#
+#   * **Any test touching settings or the account wrote the repository's REAL
+#     wiki/.user.json.** Measured: a smoke test of the MCP endpoint put two API keys into
+#     the developer's own account file, and the harness's exit check is what noticed.
+#   * **The suite could not CREATE auth state in isolation**, so every route behind
+#     `require_login` depended on a gitignored file a developer happens to have. On a
+#     fresh container that was **132 failures and 9 errors** with nothing wrong with the
+#     code -- recorded as 92 when first seen and growing with every test added, because
+#     the count is "how many tests touch a protected route" rather than a constant.
+#
+# Functions rather than rebindable constants, for the reason `wiki_pages()` resolves
+# WIKI_DIR at call time: there is then no second place holding a stale copy.
+
+def _user_file() -> Path:
+    return WIKI_DIR / ".user.json"
+
+
+def _tokens_file() -> Path:
+    return WIKI_DIR / ".tokens.json"
+
+
+def _log_file() -> Path:
+    return WIKI_DIR / ".login_log.json"
 
 # ---------------------------------------------------------------------------
 # JSON file helpers
@@ -66,18 +92,18 @@ def _verify(password: str, stored_hex: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def user_exists() -> bool:
-    return _USER_FILE.exists()
+    return _user_file().exists()
 
 
 def get_user() -> dict | None:
-    return _read(_USER_FILE, None)
+    return _read(_user_file(), None)
 
 
 def create_user(email: str, password: str) -> None:
     """Create the admin account. Raises if one already exists."""
     if user_exists():
         raise RuntimeError("Account already exists.")
-    _write(_USER_FILE, {
+    _write(_user_file(), {
         "email":      email.strip().lower(),
         "pw_hash":    _hash(password),
         "verified":   True,
@@ -90,14 +116,14 @@ def set_verified() -> None:
     user = get_user()
     if user:
         user["verified"] = True
-        _write(_USER_FILE, user)
+        _write(_user_file(), user)
 
 
 def update_password(new_password: str) -> None:
     user = get_user()
     if user:
         user["pw_hash"] = _hash(new_password)
-        _write(_USER_FILE, user)
+        _write(_user_file(), user)
 
 
 def get_settings() -> dict:
@@ -111,7 +137,7 @@ def update_settings(patch: dict) -> None:
         settings = user.get("settings", {})
         settings.update(patch)
         user["settings"] = settings
-        _write(_USER_FILE, user)
+        _write(_user_file(), user)
 
 # ---------------------------------------------------------------------------
 # Login rate limiting  (5 failures → 15-minute lockout)
@@ -123,20 +149,20 @@ _MAX_FAIL = 5
 
 def record_attempt(success: bool) -> None:
     now   = time.time()
-    log   = [e for e in _read(_LOG_FILE, []) if e["ts"] > now - _WINDOW]
+    log   = [e for e in _read(_log_file(), []) if e["ts"] > now - _WINDOW]
     log.append({"ts": now, "ok": success})
-    _write(_LOG_FILE, log)
+    _write(_log_file(), log)
 
 
 def is_locked_out() -> bool:
     now  = time.time()
-    log  = _read(_LOG_FILE, [])
+    log  = _read(_log_file(), [])
     fail = sum(1 for e in log if not e["ok"] and e["ts"] > now - _WINDOW)
     return fail >= _MAX_FAIL
 
 
 def seconds_until_unlock() -> int:
-    log  = _read(_LOG_FILE, [])
+    log  = _read(_log_file(), [])
     now  = time.time()
     fail_times = [e["ts"] for e in log if not e["ok"] and e["ts"] > now - _WINDOW]
     if not fail_times:
@@ -173,7 +199,7 @@ def authenticate(email: str, password: str) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 def create_token(token_type: str, hours: int = 24) -> str:
-    tokens = _read(_TOKENS_FILE, {})
+    tokens = _read(_tokens_file(), {})
     tokens = {k: v for k, v in tokens.items()
               if not (v["type"] == token_type and not v["used"])}
     token = secrets.token_urlsafe(32)
@@ -182,13 +208,13 @@ def create_token(token_type: str, hours: int = 24) -> str:
         "expires_at": time.time() + hours * 3600,
         "used":       False,
     }
-    _write(_TOKENS_FILE, tokens)
+    _write(_tokens_file(), tokens)
     return token
 
 
 def consume_token(token: str, token_type: str) -> bool:
     """Mark the token used. Returns True if valid, correct type, unexpired, and unused."""
-    tokens = _read(_TOKENS_FILE, {})
+    tokens = _read(_tokens_file(), {})
     entry  = tokens.get(token)
     if not entry:
         return False
@@ -197,7 +223,7 @@ def consume_token(token: str, token_type: str) -> bool:
     if entry["used"] or entry["expires_at"] < time.time():
         return False
     tokens[token]["used"] = True
-    _write(_TOKENS_FILE, tokens)
+    _write(_tokens_file(), tokens)
     return True
 
 # ---------------------------------------------------------------------------
