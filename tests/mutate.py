@@ -174,6 +174,30 @@ MUTATIONS = [
      "        if False:\n            auth.WIKI_DIR = self._saved_auth_wiki",
      "tests/harness.py"),
 
+    # A page must never link to its own file. Reported from a live cleanup and confirmed
+    # on two pages: merge_page's repoint loop turned the survivor's own link to the loser
+    # into a self-link, os.path.relpath made it a BARE sibling filename that resolved (so
+    # lint stayed quiet), and rename_page then moved the file and broke it.
+    ("selflink: the survivor's own link is stripped, not repointed",
+     "            if _self:\n                result[\"self_links_stripped\"] = (",
+     "            if False:\n                result[\"self_links_stripped\"] = (",
+     "tools/agent.py"),
+    ("selflink: rename handles the renamed page's own links",
+     "    new_text, _self_stripped, _self_frag = strip_self_links(src, new_text)",
+     "    _self_stripped = _self_frag = 0"),
+    ("selflink: heal repairs the pages already carrying one",
+     "                _nos, _n_self, _n_frag = strip_self_links(f, new)",
+     "                _nos, _n_self, _n_frag = new, 0, 0"),
+    # A link to one's own SECTION is real navigation; a bare fragment is both correct and
+    # rename-proof, which repointing the path would not be.
+    ("selflink: a fragment self-link keeps its fragment",
+     '        if frag:\n            refrag += 1\n            return f"[{label}](#{frag})"',
+     "        if frag:\n            refrag += 1\n            return label"),
+    # Stripping every link rather than only self-links would quietly flatten the wiki.
+    ("selflink: only links to the page ITSELF are touched",
+     "            if (page.parent / path_part).resolve() != me:\n                return m.group(0)",
+     "            if False:\n                return m.group(0)"),
+
     # The MCP log line is the only record of a connector's work: an ingest's tool calls
     # stream to the chat page and are saved, and nothing anywhere recorded an MCP
     # client's. It is also the only instrument for "I added the connector and nothing

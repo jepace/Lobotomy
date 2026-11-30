@@ -5169,6 +5169,66 @@ _HEAL_SUBDIRS = ("sources", "entities", "concepts", "synthesis")
 _READER_URL_RE = re.compile(r"about:reader\?url=[^\s\"'<>)\]]+", re.IGNORECASE)
 
 
+def strip_self_links(page: "Path", text: str) -> "tuple[str, int, int]":
+    """**A page must never link to its own file.** Returns (text, stripped, refragmented).
+
+    Reported by an MCP client doing a real cleanup, confirmed on two live pages
+    (Education and Labor) and removed by hand on both: *"if the surviving page mentions
+    the old name ('also the Labor Department'), the merge links that phrase to the page
+    itself with a bare relative path. When the page is then renamed, that link breaks."*
+
+    **The reported cause was the autolinker and it is not** — measured before changing
+    anything: `_autolink` already excludes a page's own title AND its aliases, so a page
+    whose body names itself is left as prose. The self-link is made by `merge_page`'s
+    repoint loop. The survivor legitimately linked to the loser; the merge repoints every
+    link that pointed at the loser, the survivor's own link is one of them, and it comes
+    back pointing at the survivor.
+
+    **Why two of these sat on a live wiki unnoticed**, which is the part worth keeping:
+    `os.path.relpath` to a sibling is a BARE filename, so the merge wrote
+    `](department-of-labor.md)`, which resolves perfectly well while the page keeps that
+    name. `/wiki/lint` only reports links that do not resolve, so there was nothing to
+    see until a rename moved the file and turned a useless link into a broken one.
+
+    Two shapes, two answers, and the distinction is the whole function:
+
+    - **No fragment → strip to plain text.** The link goes nowhere a reader is not
+      already, so it is noise; it is also noise that breaks. Same answer `rename_page`
+      already gives a link whose display text was the old title.
+    - **With a fragment → keep the fragment alone** (`](#timeline)`). A link to one's own
+      section is real navigation, so stripping it would lose something — but a bare
+      fragment is both correct and rename-proof, which repointing the path would not be.
+      Fixing it rather than repointing it is what stops this coming back on the NEXT
+      rename.
+    """
+    stripped = refrag = 0
+    try:
+        me = page.resolve()
+    except OSError:
+        return text, 0, 0
+
+    def _fix(m):
+        nonlocal stripped, refrag
+        label, target = m.group(1), m.group(2)
+        if not target or target.startswith(("http", "#", "mailto")):
+            return m.group(0)
+        path_part, _, frag = target.partition("#")
+        if not path_part:
+            return m.group(0)
+        try:
+            if (page.parent / path_part).resolve() != me:
+                return m.group(0)
+        except OSError:
+            return m.group(0)
+        if frag:
+            refrag += 1
+            return f"[{label}](#{frag})"
+        stripped += 1
+        return label
+
+    return _MD_LINK_RE.sub(_fix, text), stripped, refrag
+
+
 def merge_page(loser_rel: str, survivor_rel: str, extra_aliases=(),
                force: bool = False, dry_run: bool = False, carry: bool = False,
                strict_summary: bool = False) -> dict:
@@ -5636,7 +5696,15 @@ def _merge_page_impl(loser_rel: str, survivor_rel: str, extra_aliases=(),
         except OSError:
             continue
 
-        def _fix(m, _page=f):
+        # **The SURVIVOR's own link to the loser is stripped, never repointed.** Repointing
+        # it produced a link from the survivor to itself — reported from a live cleanup and
+        # found on two pages. Skipping it instead would be worse: the loser is about to be
+        # deleted, so the link would simply dangle. Plain text is the only answer that is
+        # right afterwards, and it is the one `rename_page` already gives a link whose
+        # display text the rename has made wrong.
+        _is_survivor = f.resolve() == surv.resolve()
+
+        def _fix(m, _page=f, _self=_is_survivor):
             target = m.group(2).split("#", 1)[0]
             if not target or target.startswith(("http", "#", "mailto")):
                 return m.group(0)
@@ -5645,6 +5713,10 @@ def _merge_page_impl(loser_rel: str, survivor_rel: str, extra_aliases=(),
                     return m.group(0)
             except OSError:
                 return m.group(0)
+            if _self:
+                result["self_links_stripped"] = (
+                    result.get("self_links_stripped", 0) + 1)
+                return m.group(1)
             rel = _os.path.relpath(surv, _page.parent)
             return f"[{m.group(1)}]({rel})"
 
@@ -5834,6 +5906,28 @@ def rename_page(old_rel: str, new_rel: str, new_title: "str | None" = None,
                 out["notes"].append(
                     f"the page still opens with '## {wrong}'; a {want_type} page wants "
                     f"'## {opener}'. rename_section.py, or fix it in the editor.")
+
+    # **The renamed page's OWN links were never looked at, and a self-link therefore
+    # survived the move pointing at a filename that no longer existed.** The loop below
+    # skips `src` deliberately — its content is being rewritten here and written to `dst`,
+    # so repointing it in place would be undone — but "skip it" silently included its
+    # links. Reported from a live cleanup, where a merge had left the self-link and the
+    # rename then broke it; `repointed: 0` was the symptom, and it reads as "there was
+    # nothing to do".
+    #
+    # Resolved against `src`, which is where the page still is: a link written relative to
+    # the old location is what has to be recognised. A self-link survives as a bare
+    # fragment or as plain text, so the new path never enters into it — which is what
+    # stops the next rename breaking it again.
+    new_text, _self_stripped, _self_frag = strip_self_links(src, new_text)
+    if _self_stripped or _self_frag:
+        out["self_links_stripped"] = _self_stripped
+        out["self_links_refragmented"] = _self_frag
+        out["notes"].append(
+            f"this page linked to itself {_self_stripped + _self_frag} time(s) — a merge "
+            f"is the usual cause. Removed: a link to the page you are on goes nowhere, "
+            f"and it breaks on a rename like this one."
+            + (f" {_self_frag} kept as a bare #fragment." if _self_frag else ""))
 
     edits = []
     for page in wiki_pages():
@@ -6342,6 +6436,24 @@ def _heal_pages_impl(dry_run: bool = False, only=None) -> dict:
                     n_fm += 1
                     result["escapes_decoded"] = (
                         result.get("escapes_decoded", 0) + _n_unesc)
+
+                # A link from this page to ITSELF, which `merge_page`'s repoint loop made
+                # whenever the survivor already linked to the loser. Absorbed rather than
+                # reported, per principle 1: a link to the page you are reading has one
+                # right answer and there is nothing to decide. Prevention alone would
+                # freeze every page already carrying one — the same lesson as the escapes
+                # above — and this one was found by hand on two live pages, so the wiki
+                # already has them. Idempotent by construction: once a self-link is plain
+                # text or a bare fragment there is nothing left to match.
+                _nos, _n_self, _n_frag = strip_self_links(f, new)
+                if _n_self or _n_frag:
+                    log.info("heal_pages: %s linked to itself %d time(s) — %d stripped, "
+                             "%d kept as #fragment", rel, _n_self + _n_frag,
+                             _n_self, _n_frag)
+                    new = _nos
+                    n_fm += 1
+                    result["self_links_fixed"] = (
+                        result.get("self_links_fixed", 0) + _n_self + _n_frag)
 
                 # A tags: line carrying markdown backticks or mismatched quotes. Stripping
                 # the wrapping punctuation off a tag has exactly one answer, so it is

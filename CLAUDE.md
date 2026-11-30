@@ -2996,6 +2996,56 @@ already happened by then; what is left is one frontmatter field, so the hint nam
 to edit instead. **A copy-pasteable command is only better than a rule if somebody ran
 it.**
 
+**A page must never link to its own file** (`strip_self_links`). Reported by an MCP
+client in the middle of a real cleanup — *"if the surviving page mentions the old name
+('also the Labor Department'), the merge links that phrase to the page itself with a bare
+relative path. When the page is then renamed, that link breaks"* — confirmed on two live
+pages and removed by hand on both. **Worth noting for what it says about the MCP tier: the
+first bug it found was in the curation tools themselves, and the suite had 1,953 tests
+without covering it.**
+
+**The reported cause was the autolinker and it is not**, which is the first thing the new
+module asserts. Measured before changing anything: `_autolink` already excludes a page's
+own title AND its aliases, so a page whose body names itself is left as prose. The
+self-link is made by **`merge_page`'s repoint loop** — the survivor legitimately linked to
+the loser, the merge repoints every link that pointed at the loser, and the survivor's own
+link is one of them.
+
+**Why two of these sat on a live wiki unnoticed, which is the part to keep.**
+`os.path.relpath` to a sibling is a BARE filename, so the merge wrote
+`](department-of-labor.md)` — and that **resolves** perfectly well while the page keeps
+that name. `/wiki/lint` reports links that do not resolve, so there was nothing to see
+until a rename moved the file and turned a useless link into a broken one. A correct-looking
+link that resolves is invisible to every check here; the autolinker's own `_BARE_PATH`
+entry records the same shape, where a mangled link "renders as an ordinary sentence with
+two plausible links".
+
+Three call sites, one helper, and the distinction inside it is the whole design:
+
+- **No fragment → strip to plain text.** The link goes nowhere the reader is not already.
+  Note that **skipping it would have been worse than either option**: the loser is about
+  to be deleted, so a skipped link dangles immediately. Plain text is the only answer that
+  is still right afterwards, and it is what `rename_page` already does to a link whose
+  display text the rename has made wrong.
+- **With a fragment → keep the fragment alone** (`](#timeline)`). A link to one's own
+  section is real navigation, so stripping it would lose something — and a bare fragment is
+  both correct and rename-proof, where repointing the path would break again on the next
+  rename. **Fix the shape rather than the target.**
+- **`rename_page` never looked at the renamed page's own links.** Its loop skips `src`
+  deliberately — that page's content is being rewritten and written to `dst`, so repointing
+  it in place would be undone — but "skip it" silently included its links. `repointed: 0`
+  was the reported symptom, and it reads as *there was nothing to do*.
+- **`heal_pages` repairs the pages already carrying one**, because prevention alone freezes
+  the damage — the lesson `_MANGLED_URL_RE` and `_unlink_in_code` each paid for, and this
+  time the damage is known to be on disk because that is where it was found. Absorbed
+  rather than reported (principle 1): a link to the page you are reading has one right
+  answer. Idempotent by construction, which `normalize_timeline`'s entry explains is
+  mandatory for anything in that sweep.
+
+One reporting detail: the strip is counted as `self_links_stripped` rather than folded into
+`repointed`, because the merge CLI prints "N page(s) repointed" and calling a removal a
+repoint is a small lie in the one line a reader checks.
+
 **`api.curate_key` is a third tier, justified by blast radius rather than by taste.**
 Everything in the write tier touches ONE page and is revertable from that page's history.
 `rename_page` rewrites every inbound link across the whole wiki — hundreds of pages, plus

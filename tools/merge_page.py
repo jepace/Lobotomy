@@ -158,6 +158,12 @@ for n, loser in enumerate(args):
         print(f"      … and {len(r['repointed']) - 25} more (--all to list them)")
     print(f"{tag}Merged {r['deleted']} into {into[0]} — "
           f"{len(r['repointed'])} page(s) repointed.\n")
+    # Counted separately because it is not a repoint and saying so would be a small lie
+    # in the one line a reader checks: the SURVIVOR's own link to the loser is stripped to
+    # plain text, since repointing it is what made a page link to itself.
+    if r.get("self_links_stripped"):
+        print(f"  {tag}{r['self_links_stripped']} link(s) from the survivor to the loser "
+              f"became plain text (a page must not link to itself)\n")
 
 if not DRY_RUN and refused < len(args):
     _rebuild_index({})

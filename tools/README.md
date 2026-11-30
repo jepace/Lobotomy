@@ -352,6 +352,13 @@ survivor, because provenance outlives the page; and **the old title plus its ali
 added as aliases of the survivor, so prose that said "GDP" still resolves after the page
 called GDP is gone. `--alias NAME` adds more.
 
+**A page never links to itself.** A survivor that mentions the loser's old name
+("also the Labor Department") usually *linked* that phrase to the loser, and repointing
+that link pointed the page at itself — which resolves, so lint never flagged it, until a
+later rename moved the file and broke it. Such a link becomes plain text now (a self-link
+with a `#fragment` keeps the bare fragment, which is rename-proof), `rename_page` cleans
+the renamed page's own links, and `heal_pages` repairs the ones already on disk.
+
 **A merge is undoable.** The loser's final content is snapshotted before the file is
 removed, so `/wiki/<loser>/history` still opens for a page that no longer exists — the
 newest row is what it last said, and Revert there puts the page back. That matters because
