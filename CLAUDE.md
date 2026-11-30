@@ -2583,10 +2583,57 @@ Four decisions:
   standalone event stream. Holding an SSE stream open would park a thread of the server
   that also renders the wiki and runs ingests, for a feature nothing here needs — and this
   file already has a chapter on what thread contention costs that machine.
-- **Every call is logged with its method, protocol version and `Accept` header**, because
-  a development sandbox cannot test against claude.ai and only the jail can. Without the
-  line, "it never arrived" and "it arrived and I answered something it disliked" look
-  identical — the exact unreadable-silence failure recorded above for slow GETs.
+- **Every call is logged**, because a development sandbox cannot test against claude.ai
+  and only the jail can. Without the line, "it never arrived" and "it arrived and I
+  answered something it disliked" look identical — the exact unreadable-silence failure
+  recorded above for slow GETs.
+
+**And the first version of that line logged the METHOD, which is half a diagnostic**
+(`_mcp_request_label`, `_mcp_outcome`, `mcp_server.call_preview`). Asked *"Can the mcp log
+line include some info on the request?"* — and the answer is that every interesting entry
+read `MCP call: tools/call`, which says a request arrived and nothing about what it wanted.
+The access log already says that much. **This line is the only record of what a connector
+does**: an ingest's tool calls stream to the chat page and are saved to a transcript, and
+nothing anywhere recorded an MCP client's.
+
+One line per MESSAGE now, naming the tool, its target, the outcome and the duration:
+
+    MCP read_page wiki/entities/acme.md § Overview | ok, 30 chars | 1ms
+    MCP merge_pages wiki/a.md -> wiki/b.md dry_run=True | ok, 273 chars | 2ms
+    MCP write_page wiki/entities/acme.md content 59 chars | ok, 129 chars | 2ms
+    MCP write_page wiki/sources/x-2026-y.md content 31 chars | REFUSED: wiki/sources/ …
+    MCP tools/list | ok, 8 tools | 0ms
+
+Five decisions in that, each of which was wrong in the first draft:
+
+- **`call_preview` lives beside the tool catalogue**, in `mcp_server.py`, so a tool whose
+  arguments change is edited next to the thing that declares them.
+  `agent.tool_arg_preview` is the same idea for the AGENT's tools and is deliberately NOT
+  reused: only `search_wiki` appears in both tables, so it would have labelled one tool of
+  eight and fallen through for the rest — which looks like it works.
+- **Page content is never written to the log.** `content` is a whole page and
+  `old_text`/`new_text` are passages; the preview reports their SIZE. A log is read,
+  grepped and pasted into bug reports, this project has already filled a disk with its own
+  log volume once, and the size is the useful half anyway — it is what
+  `_truncation_refusal` reasons about. Its test asserts a unique string in the body does
+  not appear in the line.
+- **Arguments are whitelisted, not "everything except".** A tool added later with a bulky
+  or sensitive argument is then unlabelled until somebody names it, rather than dumped
+  into the log by default.
+- **The outcome is read from the BODY, not the status.** A refusal here is a `result` with
+  `isError`, never a transport error, because every guard names the call that works and the
+  model has to read that text — so `200 OK` is true of a refused call and useless. The
+  line carries `REFUSED:` and the first 140 characters of the refusal, whitespace
+  collapsed, since which guard fired is the thing worth finding.
+- **Pipe-separated, because the preview already contains an arrow.** The first version
+  printed `merge_pages a.md -> b.md -> ok`, which invites reading `b.md` as the outcome.
+  And **the protocol and `Accept` headers moved to `initialize` only**: that is where
+  transport negotiation is the suspect, and on every other line they are two values
+  repeated for ever.
+
+A notification is logged although it has no reply, or the first thing every client sends is
+invisible and silence stops meaning "nothing arrived". And the label is wrapped in a
+`try/except`: logging a call must never be the reason it fails.
 
 **The settings page was the actively misleading part and is rewritten around the URL.** It
 now leads with the connector address and the one header, says "No sign-in" and that

@@ -475,6 +475,56 @@ CURATE_TOOLS = [
 TOOLS = TOOLS + WRITE_TOOLS
 
 
+#: Arguments worth naming in a log line — the ones that say WHICH page or query a call was
+#: about. Ordered, because dict order varies between calls and a preview that just took
+#: the first value showed the path on some calls and the section on others:
+#: `tool_arg_preview`'s own lesson, which is why `§` and `->` are positional here.
+_PREVIEW_ARGS = ("path", "section", "query", "loser", "survivor", "new_path", "new_title",
+                 "offset", "dry_run", "carry", "acknowledge_shrink")
+
+#: Arguments reported as a SIZE and never as text. `content` is a whole page and
+#: `old_text`/`new_text` are passages — logging them would put the thing being written
+#: into a file that is read, grepped and pasted into bug reports, and this project has
+#: already filled a disk with its own log volume once. The size is the useful half anyway:
+#: it is what `_truncation_refusal` reasons about.
+_SIZED_ARGS = ("content", "old_text", "new_text")
+
+
+def call_preview(name: str, args: dict, limit: int = 160) -> str:
+    """One line naming what a tool call asked for.
+
+    **Lives here rather than in `serve.py` because this module owns the tool catalogue**,
+    so a tool whose arguments change is edited next to the thing that describes them.
+    `agent.tool_arg_preview` is the same idea for the AGENT's tools and is deliberately
+    not reused: only `search_wiki` appears in both tables, so it would have labelled one
+    tool of eight and fallen through for the rest — which looks like it works.
+
+    Whitelisted rather than "everything except": a tool added later with a bulky or
+    sensitive argument is then unlabelled until somebody names it, instead of being
+    dumped into the log by default.
+    """
+    args = args or {}
+    parts = []
+    for k in _PREVIEW_ARGS:
+        v = args.get(k)
+        if v in (None, "", False):          # an absent flag is not worth a word
+            continue
+        if k in ("path", "query", "loser"):
+            parts.append(str(v))            # the subject: bare, it needs no label
+        elif k == "section":
+            parts.append(f"§ {v}")
+        elif k in ("survivor", "new_path"):
+            parts.append(f"-> {v}")         # a destination reads as a destination
+        else:
+            parts.append(f"{k}={v}")
+    for k in _SIZED_ARGS:
+        v = args.get(k)
+        if isinstance(v, str):
+            parts.append(f"{k} {len(v):,} chars")
+    out = " ".join([name] + parts) if parts else name
+    return out if len(out) <= limit else out[:limit - 1] + "…"
+
+
 def tools_for(client) -> list:
     """What this client can actually do. **Curation tools are advertised only when the
     curate key is present**, because a tool that always answers 501 NOT_CONFIGURED is

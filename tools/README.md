@@ -466,6 +466,19 @@ curl -s https://your-lobotomy/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
+**Every call is logged**, with the tool, what it asked for, the outcome and how long it
+took — the only record of what a connector does, since an ingest's tool calls go to the
+chat page and an MCP client's went nowhere:
+
+    MCP read_page wiki/entities/acme.md § Overview | ok, 30 chars | 1ms
+    MCP merge_pages wiki/a.md -> wiki/b.md dry_run=True | ok, 273 chars | 2ms
+    MCP write_page wiki/sources/x-2026-y.md content 31 chars | REFUSED: … immutable … | 0ms
+
+Page content is never logged — `content`, `old_text` and `new_text` are reported as sizes.
+`grep MCP` the server log when a connector misbehaves: a line means Claude reached
+Lobotomy and shows what it sent; **silence means the request never arrived**, which points
+at the proxy rather than at Lobotomy.
+
 **The one prerequisite:** your Lobotomy has to be reachable over HTTPS from the internet,
 because Claude connects *to* it. Paste the **curation** key instead of the write key and
 the same connector gains merge, rename and the duplicate scan — one URL, and the tools

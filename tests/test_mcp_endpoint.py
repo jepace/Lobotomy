@@ -34,6 +34,7 @@ documentation: stateless, one JSON-RPC message per POST, plain JSON back, no SSE
 no session id, static bearer, and tools the credential cannot use hidden from
 `tools/list`.
 """
+import logging
 import sys
 import unittest
 from pathlib import Path
@@ -366,3 +367,200 @@ class SharedImplementationTest(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LogLineTest(_Base):
+    """What the MCP log line says, because it is the only record of a connector's work.
+
+    An ingest's tool calls stream to the chat page and are saved to a transcript; nothing
+    anywhere recorded an MCP client's. The first version of this line logged the METHOD —
+    so every interesting entry read `MCP call: tools/call`, which says a request arrived
+    and nothing about what it wanted. Asked *"Can the mcp log line include some info on
+    the request?"*
+
+    The line is also the only instrument for "I added the connector and it did not work":
+    a line means Claude reached Lobotomy and shows what it sent, and silence means the
+    request never arrived — which points at the proxy rather than at Flask. That is this
+    project's own rule that an empty log is only evidence if every arriving request would
+    have logged.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.lines = []
+        outer = self
+
+        class _Spy(logging.Handler):
+            def emit(self, record):
+                msg = record.getMessage()
+                if msg.startswith("MCP "):
+                    outer.lines.append(msg)
+
+        self._h = _Spy()
+        self.serve.log.addHandler(self._h)
+        self.addCleanup(self.serve.log.removeHandler, self._h)
+
+    def _line(self, body, key=CURATE_KEY):
+        self.lines.clear()
+        self.rpc(body, key=key)
+        self.assertEqual(len(self.lines), 1, f"expected one line, got {self.lines}")
+        return self.lines[0]
+
+    def _call_line(self, name, args, key=CURATE_KEY):
+        return self._line({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": name, "arguments": args}}, key=key)
+
+    def test_a_tool_call_names_the_tool_and_the_page(self):
+        line = self._call_line("read_page", {"path": "wiki/entities/acme.md"})
+        self.assertIn("read_page", line)
+        self.assertIn("wiki/entities/acme.md", line)
+        # Labelled by the TOOL, not by the method: "tools/call" is the same four words on
+        # every interesting line in the file.
+        self.assertNotIn("tools/call", line)
+
+    def test_the_section_is_named_when_there_is_one(self):
+        line = self._call_line("read_page", {"path": "wiki/entities/acme.md",
+                                             "section": "Overview"})
+        self.assertIn("§ Overview", line)
+
+    def test_a_destination_reads_as_a_destination(self):
+        line = self._call_line("merge_pages", {"loser": "wiki/entities/acme.md",
+                                               "survivor": "wiki/entities/acme.md",
+                                               "dry_run": True})
+        self.assertIn("-> wiki/entities/acme.md", line)
+        self.assertIn("dry_run=True", line)
+
+    def test_PAGE_CONTENT_NEVER_REACHES_THE_LOG(self):
+        """The one that matters. `content` is a whole page and `old_text`/`new_text` are
+        passages; logging them puts the thing being written into a file that is read,
+        grepped and pasted into bug reports — and this project has already filled a disk
+        with its own log volume once. The SIZE is the useful half anyway: it is what
+        `_truncation_refusal` reasons about."""
+        secret = "ZZZ-UNIQUE-BODY-TEXT-ZZZ"
+        body = f'---\ntitle: "Acme"\n---\n\n# Acme\n\n## Overview\n\n{secret}\n'
+        line = self._call_line("write_page", {"path": "wiki/entities/acme.md",
+                                              "content": body})
+        self.assertNotIn(secret, line)
+        self.assertIn(f"content {len(body):,} chars", line)
+
+        line = self._call_line("replace_passage", {"path": "wiki/entities/acme.md",
+                                                   "old_text": secret,
+                                                   "new_text": secret + "!"})
+        self.assertNotIn(secret, line)
+        self.assertIn("old_text", line)
+        self.assertIn("new_text", line)
+
+    def test_an_unknown_argument_is_not_logged_at_all(self):
+        """Whitelisted rather than "everything except": a tool added later with a bulky or
+        sensitive argument is unlabelled until somebody names it, instead of being dumped
+        into the log by default."""
+        line = self._call_line("read_page", {"path": "wiki/entities/acme.md",
+                                             "surprise_field": "SHOULD-NOT-APPEAR"})
+        self.assertNotIn("SHOULD-NOT-APPEAR", line)
+
+    def test_the_outcome_is_read_from_the_BODY_not_the_status(self):
+        """A refusal is a RESULT here, not a transport error, so "200 OK" is true of a
+        refused call and useless. Every guard names the call that works, and which guard
+        fired is the thing worth finding in the log."""
+        line = self._call_line("read_page", {"path": "raw/escape.md"})
+        self.assertIn("REFUSED", line)
+        self.assertIn("wiki-relative", line)
+
+    def test_a_route_level_refusal_is_visible_too(self):
+        line = self._call_line("merge_pages", {"loser": "wiki/entities/acme.md",
+                                               "survivor": "wiki/entities/acme.md"},
+                               key=WRITE_KEY)
+        self.assertIn("REFUSED", line)
+        self.assertIn("Invalid API key", line)
+
+    def test_a_successful_call_says_so_and_how_big_the_reply_was(self):
+        line = self._call_line("read_page", {"path": "wiki/entities/acme.md"})
+        self.assertRegex(line, r"\| ok, [\d,]+ chars \|")
+
+    def test_every_line_carries_a_duration(self):
+        self.assertRegex(self._call_line("read_page", {"path": "wiki/entities/acme.md"}),
+                         r"\| \d+ms$")
+
+    def test_tools_list_reports_how_many_it_offered(self):
+        """Which is the one number that says whether the tier came out right."""
+        self.assertIn("8 tools", self._line({"jsonrpc": "2.0", "id": 1,
+                                             "method": "tools/list"}, key=CURATE_KEY))
+        self.assertIn("5 tools", self._line({"jsonrpc": "2.0", "id": 1,
+                                             "method": "tools/list"}, key=WRITE_KEY))
+
+    def test_initialize_carries_the_transport_headers_and_others_do_not(self):
+        """Protocol and Accept are the suspects when a connector cannot be added at all,
+        and on every other line they are two values repeated for ever."""
+        init = self._line({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                           "params": {"protocolVersion": "2025-06-18"}})
+        self.assertIn("accept", init)
+        self.assertIn("protocol 2025-06-18", init)
+        self.assertNotIn("accept", self._call_line("read_page",
+                                                   {"path": "wiki/entities/acme.md"}))
+
+    def test_a_notification_is_logged_even_though_it_has_no_reply(self):
+        """Otherwise the first thing every client sends is invisible, and "nothing in the
+        log" would stop meaning "nothing arrived"."""
+        line = self._line({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.assertIn("notifications/initialized", line)
+
+    def test_each_message_of_a_batch_gets_its_own_line(self):
+        self.lines.clear()
+        self.rpc([{"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                  {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}])
+        self.assertEqual(len(self.lines), 2)
+        self.assertTrue(all("[batch]" in ln for ln in self.lines))
+
+    def test_the_arrows_cannot_be_confused(self):
+        """`merge_pages a.md -> b.md -> ok` invites reading b.md as the outcome, which is
+        why the outcome is pipe-separated."""
+        line = self._call_line("merge_pages", {"loser": "wiki/entities/acme.md",
+                                               "survivor": "wiki/entities/acme.md",
+                                               "dry_run": True})
+        self.assertEqual(line.count("|"), 2, line)
+
+    def test_a_label_failure_never_fails_the_request(self):
+        """Logging a call must not be more dangerous than not logging it."""
+        with mock.patch.object(mcp_server, "call_preview",
+                               side_effect=RuntimeError("boom")):
+            st, body = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": "read_page",
+                                            "arguments": {"path": "wiki/entities/acme.md"}}})
+        self.assertEqual(st, 200)
+        self.assertFalse(body["result"].get("isError"), body)
+
+
+class CallPreviewTest(unittest.TestCase):
+    """`call_preview` lives beside the tool catalogue, so a tool whose arguments change is
+    edited next to the thing that describes them. `agent.tool_arg_preview` is the same
+    idea for the AGENT's tools and is deliberately not reused: only `search_wiki` is in
+    both tables, so it would have labelled one tool of eight and fallen through for the
+    rest — which looks like it works."""
+
+    def test_it_is_bounded(self):
+        long = "wiki/entities/" + ("x" * 500) + ".md"
+        out = mcp_server.call_preview("read_page", {"path": long})
+        self.assertLessEqual(len(out), 160)
+        self.assertTrue(out.endswith("…"))
+
+    def test_no_arguments_is_just_the_name(self):
+        self.assertEqual(mcp_server.call_preview("find_duplicate_pages", {}),
+                         "find_duplicate_pages")
+
+    def test_a_false_flag_is_not_worth_a_word(self):
+        self.assertNotIn("dry_run", mcp_server.call_preview(
+            "merge_pages", {"loser": "a.md", "survivor": "b.md", "dry_run": False}))
+
+    def test_every_sized_argument_is_a_size_and_never_text(self):
+        for field in mcp_server._SIZED_ARGS:
+            with self.subTest(field=field):
+                out = mcp_server.call_preview("write_page", {field: "SECRET" * 40})
+                self.assertNotIn("SECRET", out)
+                self.assertIn("240 chars", out)
+
+    def test_every_tool_in_the_catalogue_gets_a_label(self):
+        """A tool whose arguments are all unlabelled still names itself, so a line can
+        never be blank — and this is what notices a tool added without a preview arg."""
+        for t in mcp_server.TOOLS + mcp_server.CURATE_TOOLS:
+            with self.subTest(tool=t["name"]):
+                self.assertTrue(mcp_server.call_preview(t["name"], {}).startswith(t["name"]))

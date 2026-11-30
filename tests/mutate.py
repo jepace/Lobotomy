@@ -174,6 +174,35 @@ MUTATIONS = [
      "        if False:\n            auth.WIKI_DIR = self._saved_auth_wiki",
      "tests/harness.py"),
 
+    # The MCP log line is the only record of a connector's work: an ingest's tool calls
+    # stream to the chat page and are saved, and nothing anywhere recorded an MCP
+    # client's. It is also the only instrument for "I added the connector and nothing
+    # happened" -- a line means Claude reached Lobotomy, silence means it did not.
+    ("mcplog: a tool call is labelled by its tool and target",
+     '    if method != "tools/call":\n        return method',
+     "    if True:\n        return method",
+     "tools/serve.py"),
+    ("mcplog: page content is never written to the log",
+     '    for k in _SIZED_ARGS:\n        v = args.get(k)\n        if isinstance(v, str):\n            parts.append(f"{k} {len(v):,} chars")',
+     '    for k in _SIZED_ARGS:\n        v = args.get(k)\n        if isinstance(v, str):\n            parts.append(f"{k}={v}")',
+     "tools/mcp_server.py"),
+    ("mcplog: only whitelisted arguments are previewed",
+     "    for k in _PREVIEW_ARGS:\n        v = args.get(k)",
+     "    for k in list(args):\n        v = args.get(k)",
+     "tools/mcp_server.py"),
+    ("mcplog: the preview is bounded",
+     '    return out if len(out) <= limit else out[:limit - 1] + "…"',
+     "    return out",
+     "tools/mcp_server.py"),
+    ("mcplog: the outcome is read from the body, not the status",
+     '    if result.get("isError"):',
+     "    if False:",
+     "tools/serve.py"),
+    ("mcplog: a label failure never fails the request",
+     "    except Exception:                                          # noqa: BLE001\n        # A label must never be the reason a request fails, or logging the call becomes\n        # more dangerous than not logging it.\n        return f\"tools/call {name}\"",
+     '    except ZeroDivisionError:\n        return f"tools/call {name}"',
+     "tools/serve.py"),
+
     # /mcp is the endpoint an account-level connector reaches: no file anywhere, no local
     # process, which is the only shape that works from a phone.
     # Asked "how do i add both keys" — you cannot, a connector carries one header, so the

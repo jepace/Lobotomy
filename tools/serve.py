@@ -3937,6 +3937,60 @@ def _mcp_remote_auth():
     return None, ({"error": "Invalid API key", "code": "FORBIDDEN"}, 403)
 
 
+def _mcp_request_label(msg: dict) -> str:
+    """What this JSON-RPC message asked for, in a few words.
+
+    A `tools/call` is labelled by its TOOL and target rather than by the method, because
+    "tools/call" is the same four words on every interesting line in the file. The
+    argument preview comes from `mcp_server.call_preview`, which lives beside the tool
+    catalogue so the two cannot drift about what a tool's arguments are called.
+    """
+    method = str(msg.get("method") or "?")
+    if method != "tools/call":
+        return method
+    params = msg.get("params") or {}
+    name = str(params.get("name") or "?")
+    try:
+        return _mcp_module().call_preview(name, params.get("arguments") or {})
+    except Exception:                                          # noqa: BLE001
+        # A label must never be the reason a request fails, or logging the call becomes
+        # more dangerous than not logging it.
+        return f"tools/call {name}"
+
+
+def _mcp_outcome(reply) -> str:
+    """How it went, in the same line — so silence means "never arrived" and nothing else.
+
+    A refusal is a RESULT here (`isError`), not a transport error, because every guard in
+    this system names the call that works and the model has to read that text. So "200 OK"
+    is true of a refused call and useless: the outcome has to come from the body.
+    """
+    if reply is None:
+        return "ok (notification)"
+    if "error" in reply:
+        err = reply.get("error") or {}
+        return f"JSON-RPC error {err.get('code')}: {str(err.get('message'))[:80]}"
+    result = reply.get("result") or {}
+    if result.get("isError"):
+        text = ""
+        for block in result.get("content") or []:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text = str(block.get("text") or "")
+                break
+        # One line: a refusal is prose with newlines in it, and the first sentence is the
+        # part that says which guard fired.
+        flat = " ".join(text.split())
+        return f"REFUSED: {flat[:140]}" + ("…" if len(flat) > 140 else "")
+    if "tools" in result:
+        return f"ok, {len(result['tools'])} tools"
+    if "protocolVersion" in result:
+        return f"ok, protocol {result['protocolVersion']}"
+    for block in result.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            return f"ok, {len(str(block.get('text') or '')):,} chars"
+    return "ok"
+
+
 @app.route("/mcp", methods=["POST"])
 def mcp_endpoint():
     """MCP over HTTPS: the URL you add as a connector in your Claude account.
@@ -3980,14 +4034,31 @@ def mcp_endpoint():
         return {"jsonrpc": "2.0", "id": None,
                 "error": {"code": -32600, "message": "invalid request"}}, 400
 
-    log.info("MCP %s: %s (protocol %s, accept %s)",
-             "batch" if batch else "call",
-             ", ".join(str(m.get("method") or "?") for m in msgs),
-             request.headers.get("MCP-Protocol-Version", "-"),
-             request.headers.get("Accept", "-"))
-
-    replies = [r for r in (_mcp.handle_message(client, m) for m in msgs)
-               if r is not None]
+    # **One line per MESSAGE, naming what was asked and how it went.** The first version
+    # logged only the method, which says a call ARRIVED and nothing about what it wanted —
+    # half a diagnostic, and the half you already have from the access log. This is the
+    # only window onto what a connector is doing: an ingest's tool calls stream to the chat
+    # page and get saved to a transcript, and nothing anywhere records an MCP client's.
+    replies = []
+    for m in msgs:
+        _t0 = time.monotonic()
+        reply = _mcp.handle_message(client, m)
+        _ms = int((time.monotonic() - _t0) * 1000)
+        if reply is not None:
+            replies.append(reply)
+        # Pipe-separated, not "-> ", because a merge or rename preview ALREADY contains
+        # "-> <destination>" and two arrows on one line read as one chain: the first
+        # version printed `merge_pages a.md -> b.md -> ok`, which invites you to read b.md
+        # as the outcome.
+        log.info("MCP %s%s | %s | %dms%s",
+                 _mcp_request_label(m), " [batch]" if batch else "",
+                 _mcp_outcome(reply), _ms,
+                 # Protocol and Accept only on `initialize`, which is where transport
+                 # negotiation is the suspect. On every line they are the same two values
+                 # repeated for ever, and a poller is a log writer.
+                 f" (protocol {request.headers.get('MCP-Protocol-Version', '-')}, "
+                 f"accept {request.headers.get('Accept', '-')})"
+                 if m.get("method") == "initialize" else "")
     if not replies:
         # Every message was a notification. 202 with no body is what the spec asks for,
         # and answering a notification is a protocol error some clients treat as fatal.
