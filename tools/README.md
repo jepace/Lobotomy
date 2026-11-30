@@ -433,21 +433,65 @@ job that was RUNNING when the server stopped is deliberately not resumed — it 
 the reading list to re-run, so an article that crashes the server cannot become a crash
 loop.
 
-### `mcp_server.py` — an MCP client's judgement, where the reports stop
+### MCP — an LLM's judgement, where the reports stop
 Every mechanical report here ends with no `--apply`, because *"every repair is a judgement
-about what the page is for"*. This is the pipe that puts judgement on the other end:
-`read_page`, `search_wiki` and `page_report` over MCP, so a capable client can be asked
-what is wrong with a page and then fix it.
+about what the page is for"*. MCP is the pipe that puts judgement on the other end:
+`read_page`, `search_wiki` and `page_report`, plus the write and curate tiers, so a capable
+client can be asked what is wrong with a page and then fix it.
+
+**There are two transports, and the one almost everyone wants is the URL.**
+
+#### The connector (phone, web, desktop app — no install)
+
+The server serves MCP itself, at `/mcp`:
+
+```
+https://your-lobotomy/mcp
+Authorization: Bearer <mcp_key>
+```
+
+Add that in your Claude account under Settings → Connectors → Add custom connector, choose
+**No sign-in**, and add that one header. Nothing is installed and no file is saved
+anywhere; it then works everywhere you are signed in. `/settings` shows the exact URL and
+header and will generate the key.
+
+Streamable HTTP, stateless: one JSON-RPC message per `POST`, plain JSON back, no SSE stream
+and no session id. Protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`. Methods
+`initialize`, `notifications/initialized`, `tools/list`, `tools/call`, `ping`. It is
+testable with nothing but curl:
+
+```sh
+curl -s https://your-lobotomy/mcp \
+  -H "Authorization: Bearer <mcp_key>" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+**The one prerequisite:** your Lobotomy has to be reachable over HTTPS from the internet,
+because Claude connects *to* it. Paste the **curation** key instead of the write key and
+the same connector gains merge, rename and the duplicate scan — one URL, and the tools
+offered follow the credential.
+
+#### `mcp_server.py` (Claude Code, or a client that only launches local servers)
+
+A **stdio** server: a process the client launches on the machine the client runs on. That
+is the only case where a file on a filesystem is involved, and the reason the distinction
+matters is that it cannot be reached from a phone or from an account-level connector —
+there is no machine of yours in that picture to run it on.
 
 ```sh
 python3 tools/mcp_server.py                      # reads ~/.lobotomy/mcp.json
 python3 tools/mcp_server.py --budget 60000       # drive it from a smaller model
 ```
 
-**Open `/settings` on the server, click Generate key, and save the block it gives you to
-`~/.lobotomy/mcp.json`** (then `chmod 600` — the client refuses a key file other users can
-read, which is the whole reason it is a file). That file holds the base URL, the key and
-the budget, so the command line carries no secret and no arguments at all.
+Save the block `/settings` gives you to `~/.lobotomy/mcp.json` **on that computer** — the
+one launching the client — then `chmod 600` it, since it refuses a key file other users can
+read, which is the whole reason it is a file rather than an environment variable. It holds
+the base URL, the key and the budget, so the command line carries no secret and no
+arguments at all. Run it **on the server** and no key file is needed: it falls back to
+`config.json`, where `api.mcp_key` already is.
+
+Both transports share one dispatch (`mcp_server.handle_message`) and one tool catalogue, so
+they cannot disagree about which tools exist or what a refusal says.
 
 The key is **a different secret from `push_key`**, which rides on a phone and in a browser
 bookmark and can only add a reading-list item; this one reaches every page in the wiki, so

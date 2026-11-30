@@ -247,20 +247,46 @@
             {% endif %}
           </div>
           <div id="curate-msg" class="hint"></div>
-          <div class="bm-code" id="curate-json" {% if not curate_key %}style="display:none"{% endif %}>{{ '"curate_key": "' ~ (curate_key or '') ~ '"' }}</div>
-          <div class="hint">Add that line to the same <code>~/.lobotomy/mcp.json</code>.</div>
+          <div class="bm-code" id="curate-json" {% if not curate_key %}style="display:none"{% endif %}>{{ 'Authorization: Bearer ' ~ (curate_key or '') }}</div>
+          <div class="hint">Use this instead of the key above and the connector gets the
+            curation tools too. One connector, one key — whichever you paste decides which
+            tools appear.</div>
         </div>
 
+        {#- **This card used to tell you to save a file on "the machine running the
+            client".** That is true of a stdio MCP server and useless if you are using
+            Claude on a phone and a laptop app: an account-level connector is Anthropic's
+            backend connecting OUT to a URL, so there is no machine of yours in the
+            picture and nothing to put a file on. Reported as *"i have no server... There's
+            no filesystem access anywhere in this program."* The URL is the whole setup
+            now; the file is a footnote for the one case that still needs it. -#}
         <div id="mcp-config" {% if not mcp_key %}style="display:none"{% endif %}>
-          <div class="hint">Save this as <code>~/.lobotomy/mcp.json</code> on the machine
-            running the client, then <code>chmod 600</code> it — the client refuses a key
-            file other users can read:</div>
-          <div class="bm-code" id="mcp-json">{{ '{\n  "base_url": "' ~ base_url ~ '",\n  "mcp_key": "' ~ (mcp_key or 'generate a key above') ~ '",\n  "budget": ' ~ mcp_default_budget ~ '\n}' }}</div>
-          <div class="hint" style="margin-top:8px;">Then point your MCP client at:</div>
-          <div class="bm-code" id="mcp-cmd">python3 tools/mcp_server.py</div>
-          <div class="hint" style="margin-top:8px;">The base URL and budget live in that
-            file rather than here, because they belong to the machine running the client —
-            this page cannot set them.</div>
+          <div class="hint" style="margin-top:10px;"><strong>Add this as a connector in
+            your Claude account</strong> — Settings → Connectors → Add custom connector.
+            It then works everywhere you are signed in, phone included.</div>
+          <div class="bm-code" id="mcp-url">{{ base_url }}/mcp</div>
+          <div class="hint" style="margin-top:8px;">Choose <strong>No sign-in</strong>
+            (there is no OAuth here) and add one header:</div>
+          <div class="bm-code" id="mcp-header">{{ 'Authorization: Bearer ' ~ (mcp_key or 'generate a key above') }}</div>
+          <div class="hint" style="margin-top:8px;">Nothing is installed and no file is
+            saved. Your Lobotomy must be reachable over HTTPS from the internet, since
+            Claude connects to it rather than the other way round.</div>
+
+          <details style="margin-top:10px;">
+            <summary class="hint" style="cursor:pointer;">Running a local MCP client
+              instead (Claude Code, a desktop config)</summary>
+            <div class="hint" style="margin-top:6px;">Only then is there a machine with a
+              filesystem in this picture. Save this as
+              <code>~/.lobotomy/mcp.json</code> on <em>that</em> computer — the one
+              launching the client — then <code>chmod 600</code> it, since the script
+              refuses a key file other users can read:</div>
+            <div class="bm-code" id="mcp-json">{{ '{\n  "base_url": "' ~ base_url ~ '",\n  "mcp_key": "' ~ (mcp_key or 'generate a key above') ~ '",\n  "budget": ' ~ mcp_default_budget ~ '\n}' }}</div>
+            <div class="hint" style="margin-top:6px;">and point the client at
+              <code>python3 tools/mcp_server.py</code>. Run it on the server itself and no
+              key file is needed at all — it reads <code>config.json</code>. The base URL
+              and budget live in the file rather than on this page because they belong to
+              that computer, which this page cannot reach.</div>
+          </details>
         </div>
       </div>
     </div>
@@ -332,6 +358,13 @@ function mcpConfigJson(baseUrl, key, budget) {
          '",\n  "budget": ' + budget + '\n}';
 }
 
+// The header a remote connector carries. A function for the same reason as above and for
+// the reason this file records four times: a test can CALL this, where it can only grep a
+// string built inline, and a grep passes over a branch that has stopped running.
+function bearerLine(key) {
+  return 'Authorization: Bearer ' + key;
+}
+
 async function mcpKey(action, which) {
   which = which || 'mcp_key';
   const curate = which === 'curate_key';
@@ -358,11 +391,16 @@ async function mcpKey(action, which) {
     } else if (curate) {
       document.getElementById('curate-status').textContent = 'Configured.';
       const el = document.getElementById('curate-json');
-      el.textContent = '"curate_key": "' + data.key + '"';
+      el.textContent = bearerLine(data.key);
       el.style.display = '';
-      msg.textContent = 'Generated. Add that line to ~/.lobotomy/mcp.json.';
+      msg.textContent = 'Generated. Use this header instead to get the curation tools.';
     } else {
       document.getElementById('mcp-status').textContent = 'Configured (from settings).';
+      // The connector header is what almost everyone needs; the JSON file is the local
+      // -client footnote. Both are rendered by Jinja on load, so both are updated here —
+      // a key that appears in one block and not the other is a connector that silently
+      // keeps using the revoked one.
+      document.getElementById('mcp-header').textContent = bearerLine(data.key);
       document.getElementById('mcp-json').textContent = mcpConfigJson(
         {{ base_url | tojson }}, data.key, {{ mcp_default_budget | tojson }});
       document.getElementById('mcp-config').style.display = '';

@@ -2506,6 +2506,90 @@ rewrite pages..."*, and it lands on a gap written down here six times: `overview
 repair is a judgement about what the page is for. A machine can FIND those; only judgement
 fixes them.
 
+**And it was built for the wrong TRANSPORT, which is the first thing to know about it**
+(`/mcp`, `_McpLoopbackClient`, `_mcp_remote_auth`, `mcp_server.handle_message`). Reported
+as *"Im using claude in apps on my phone and windows. so like i have no server... There's
+no filesystem access anywhere in this program. I don't understand what you've done."* —
+correct on every count.
+
+`mcp_server.py` is a **stdio** server: a process an MCP client LAUNCHES on the machine the
+client runs on, talking over stdin and stdout. That shape needs a Python interpreter, a
+checkout and a key file sitting beside the client, and it is what Claude Code and a
+desktop config use. An **account-level connector** is the opposite arrangement —
+Anthropic's backend connects OUT to an HTTPS URL, from infrastructure that will never run
+this repo — so there is no machine of the user's in the picture, nothing to put a file on,
+and a phone is certainly not one. **Everything the settings page said about saving
+`~/.lobotomy/mcp.json` on "the machine running the client" was true and unreachable.**
+
+The question *"Who is `~` in this scenario?"* has no good answer, and that was the tell.
+
+**The transport was the ONLY thing wrong, which is why the fix is small** — and worth
+noticing as a pattern: the useful half had been built correctly for a user who did not
+exist. `/api/mcp/*` already does the work, the three key tiers already exist, and the
+JSON-RPC dispatch was already written without reference to stdout. `/mcp` is the HTTPS
+mouth on the same body, and `mcp_server.handle_message` decides what every method does for
+BOTH transports. `handle()` is now a four-line wrapper that prints what it returns, so the
+two cannot drift about which tools exist or what a refusal says — the most-repeated bug in
+this file.
+
+**The design was confirmed by a working deployment rather than by documentation**, which
+matters because the third-party accounts of the wire protocol contradict each other and
+Anthropic's own docs do not describe what the connector sends. The user's other
+application serves MCP from its own web app the same way, and its summary settles every
+open question: stateless, one JSON-RPC message per `POST`, plain JSON back, **no SSE
+stream and no session id**, a static bearer in an `Authorization` header with the client
+set to "No sign-in", and tools the credential cannot use hidden from `tools/list`. The
+protocol-version list came from there too — a declared set (`2025-06-18`, `2025-03-26`,
+`2024-11-05`) rather than echoing whatever arrives, because reflecting an arbitrary string
+claims support for a wire shape nobody has read, while answering only with our own refuses
+a newer client that would have worked.
+
+Four decisions:
+
+- **`_McpLoopbackClient` duck-types `mcp_server.Client` and dispatches through the REAL
+  WSGI stack.** `call_tool` turns a tool call into a request against `/api/mcp/*`;
+  reimplementing eight tools' argument marshalling in the route would be a second copy of
+  the one thing least worth having two of. Going through `app.test_client()` rather than
+  calling the view functions means a connector's tool call takes exactly the route, the
+  auth check and the guards an external HTTP caller takes. It carries no `_send`, and a
+  test says so: the network transport is the one thing this class exists to replace.
+- **One URL, and the capability follows the KEY** — a departure from this file's own "a
+  route's address is its tier", and the right one here: a connector is configured once
+  with one URL and one credential, so a second URL for the curation tier would mean a
+  second connector and a user choosing between them per question. **The authorization is
+  unchanged**, which is the whole safety argument: every tool call still goes through the
+  real `/api/mcp/*` route, each of which checks its own key, so presenting `mcp_key` and
+  asking for a merge is refused *there*. The bearer only decides which key is forwarded and
+  therefore which tools are ADVERTISED, and `tools/list` hiding one is a courtesy rather
+  than a control. A test drives exactly that: the write key calling `merge_pages` is
+  refused by the route.
+- **`GET /mcp` answers 405**, which the transport spec permits for a server offering no
+  standalone event stream. Holding an SSE stream open would park a thread of the server
+  that also renders the wiki and runs ingests, for a feature nothing here needs — and this
+  file already has a chapter on what thread contention costs that machine.
+- **Every call is logged with its method, protocol version and `Accept` header**, because
+  a development sandbox cannot test against claude.ai and only the jail can. Without the
+  line, "it never arrived" and "it arrived and I answered something it disliked" look
+  identical — the exact unreadable-silence failure recorded above for slow GETs.
+
+**The settings page was the actively misleading part and is rewritten around the URL.** It
+now leads with the connector address and the one header, says "No sign-in" and that
+nothing is installed and no file is saved, and names the one real prerequisite: the server
+must be reachable over HTTPS from the internet, since Claude connects to it rather than the
+other way round. The local-client file is kept and demoted into a `<details>`, because it
+is still the right answer for Claude Code — the one case where a machine with a filesystem
+is actually involved — and the test that pinned the old wording was **moved rather than
+deleted**, since the claim it protected (the page cannot set what belongs to another
+computer) is still true of that case.
+
+**Found while testing it, pre-existing, and not fixed here: `tools/auth.py` computes
+`WIKI_DIR` and `_USER_FILE` at import from its own location, and nothing rebinds them.**
+So `update_settings` from any test writes to the repository's REAL `wiki/.user.json` — the
+captured-path trap this file documents, in the one module `TempWiki` cannot reach. The
+harness caught it, which is what it is for; the new tests patch `_api_key` instead. It is
+also very likely the whole story behind the fresh-container failures recorded above, since
+every route behind `require_login` depends on that file existing.
+
 **The budget four guards derive their thresholds from is the CALLER's, not `config.json`'s**
 (`output_budget_tokens`, `output_budget_chars`, `output_budget`,
 `_MAX_OUTPUT_BUDGET_TOKENS`). `_section_rewritable`, `_read_file`'s `_rewritable` and its

@@ -1532,17 +1532,40 @@ class SettingsPageTest(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         return r.get_data(as_text=True)
 
-    def test_the_page_offers_the_key_and_the_client_file(self):
+    def test_the_page_leads_with_the_connector_URL(self):
+        """**What the page used to lead with was a file to save on "the machine running
+        the client", and that was the whole defect.** Reported as *"Im using claude in
+        apps on my phone and windows. so like i have no server... There's no filesystem
+        access anywhere in this program."* — right on every count: an account-level
+        connector is Anthropic's backend connecting OUT to a URL, so there is no machine
+        of the user's in the picture at all. The setup is a URL and a header.
+        """
         h = self._page()
         self.assertIn("MCP Server", h)
+        self.assertIn("/mcp", h)
+        self.assertIn("connector", h.lower())
+        self.assertIn("Authorization: Bearer", h)
+        self.assertIn("No sign-in", h)
+
+    def test_the_local_client_file_is_still_documented_as_the_footnote(self):
+        """It is the right answer for Claude Code or a desktop config — the one case where
+        a machine with a filesystem is involved — so it is kept and demoted, not deleted."""
+        h = self._page()
         self.assertIn("mcp.json", h)
         self.assertIn("chmod 600", h)
 
     def test_it_says_the_client_half_cannot_be_set_here(self):
         """The honest half of the answer to "is all the mcp stuff settable there?" — the
-        base URL and budget belong to the machine running the client, so claiming the page
-        owns them would be a promise it cannot keep."""
-        self.assertIn("cannot set them", self._page())
+        base URL and budget belong to the machine running a LOCAL client, so claiming the
+        page owns them would be a promise it cannot keep.
+
+        The wording this used to pin ("cannot set them") changed when the card was
+        rewritten around the connector URL; the claim it was protecting did not, so the
+        assertion moved with it rather than being dropped.
+        """
+        h = self._page()
+        self.assertIn("this page cannot reach", h)
+        self.assertIn("belong to", h)
 
     def test_the_two_keys_are_described_as_separate(self):
         self.assertIn("different key", self._page())

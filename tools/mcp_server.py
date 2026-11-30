@@ -48,6 +48,23 @@ extra round trip and then succeeds. Over MCP a round trip is milliseconds; the r
 those handbacks were built is that the same round costs ~60s at `max_rpm: 1`. Nothing has
 to be invented, and no guard has to be weakened, to make this work.
 
+WHICH TRANSPORT YOU WANT, AND WHY THIS IS PROBABLY NOT IT
+----------------------------------------------------------
+**This is a STDIO server: a process an MCP client launches on the machine the client runs
+on.** It needs a Python interpreter, a checkout and a key file sitting beside that client,
+which is the right shape for Claude Code or a desktop config and reachable from nothing
+else. In particular it cannot serve an **account-level connector** — there, Anthropic's
+backend connects OUT to an HTTPS URL from infrastructure that will never run this repo, so
+there is no machine of yours in the picture and a phone is certainly not one.
+
+For that, `serve.py` serves MCP itself at **`POST /mcp`**: add the URL as a custom
+connector with "No sign-in" and an `Authorization: Bearer <mcp_key>` header, and nothing is
+installed anywhere. `/settings` prints the exact URL and header.
+
+Both transports run `handle_message` and `TOOLS` from this module, so neither can drift
+about which tools exist or what a refusal says; `serve.py` reaches them through a loopback
+client that duck-types `Client`.
+
 USAGE
 -----
     python3 tools/mcp_server.py                      # reads ~/.lobotomy/mcp.json
@@ -96,7 +113,17 @@ DEFAULT_BUDGET_TOKENS = 64_000
 #: server may be mid-autolink; `agent`'s own guards make the work bounded, not fast.
 HTTP_TIMEOUT = 120
 
-PROTOCOL_VERSION = "2024-11-05"
+#: Protocol revisions this server will speak, newest first. **A declared set rather than
+#: echoing whatever the client asks for**: reflecting an arbitrary version claims support
+#: for a wire shape nobody here has read, and answering only with our own refuses a newer
+#: client that would have worked. `initialize` therefore returns the client's requested
+#: version when it is one of these and the newest one otherwise, which is what the spec
+#: asks for. Nothing in this server is version-sensitive in practice — it serves tools,
+#: and `tools/list` and `tools/call` are unchanged across all three — so the list is a
+#: statement about what has been checked, not a compatibility shim.
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 
 #: Where the client's settings live by default. `/settings` prints exactly this file.
 DEFAULT_KEY_FILE = "~/.lobotomy/mcp.json"
@@ -535,8 +562,16 @@ def _error(req_id, code, message) -> None:
               "error": {"code": code, "message": message}})
 
 
-def handle(client: Client, msg: dict):
-    """Dispatch one JSON-RPC message. Returns nothing; replies on stdout.
+def handle_message(client, msg: dict):
+    """Dispatch one JSON-RPC message and RETURN its reply, or None for a notification.
+
+    **Returning rather than printing is what lets two transports share one dispatch.**
+    This module is a stdio server — a process an MCP client launches on the machine it is
+    running on — and that shape cannot be reached from a phone or from an account-level
+    connector on claude.ai, which connects OUT to an HTTPS URL. `serve.py` therefore
+    serves the same protocol at `/mcp`, and it calls this function: a second copy of
+    "what does tools/call do" is how the two would come to answer differently about which
+    tools exist or what a refusal looks like, which is this project's most-repeated bug.
 
     A NOTIFICATION (no `id`) must get no reply at all — answering one is a protocol error
     that some clients treat as fatal, and `notifications/initialized` is the first thing
@@ -545,17 +580,29 @@ def handle(client: Client, msg: dict):
     method = msg.get("method") or ""
     req_id = msg.get("id")
     if req_id is None:
-        return
+        return None
+
+    def _ok(result):
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
     if method == "initialize":
-        _result(req_id, {
-            "protocolVersion": PROTOCOL_VERSION,
+        # **Echo the version the client asked for when it looks like one.** The spec says
+        # to answer with the requested version if we support it and another if not, and
+        # this server is version-agnostic in practice: it serves tools and nothing whose
+        # wire shape has changed across these revisions. Answering with our own constant
+        # instead is how a client two revisions newer gets told "no" by a server that
+        # would have worked. Anything that is not a date-shaped string is ignored rather
+        # than reflected, so a client cannot make us claim nonsense.
+        want = (msg.get("params") or {}).get("protocolVersion")
+        version = want if want in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
+        return _ok({
+            "protocolVersion": version,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "lobotomy", "version": "1"},
         })
-    elif method == "tools/list":
-        _result(req_id, {"tools": tools_for(client)})
-    elif method == "tools/call":
+    if method == "tools/list":
+        return _ok({"tools": tools_for(client)})
+    if method == "tools/call":
         params = msg.get("params") or {}
         name = params.get("name") or ""
         args = params.get("arguments") or {}
@@ -564,18 +611,23 @@ def handle(client: Client, msg: dict):
         except ApiError as e:
             # isError, not a JSON-RPC error: a refusal is a RESULT the model should read
             # and act on, and every guard here is written to name the call that works.
-            _result(req_id, {"content": [{"type": "text", "text": str(e)}],
-                             "isError": True})
+            return _ok({"content": [{"type": "text", "text": str(e)}], "isError": True})
         except Exception as e:                        # noqa: BLE001 — never kill the loop
-            _result(req_id, {"content": [{"type": "text",
-                                          "text": f"{type(e).__name__}: {e}"}],
-                             "isError": True})
-        else:
-            _result(req_id, {"content": [{"type": "text", "text": text}]})
-    elif method == "ping":
-        _result(req_id, {})
-    else:
-        _error(req_id, -32601, f"method not found: {method}")
+            return _ok({"content": [{"type": "text",
+                                     "text": f"{type(e).__name__}: {e}"}],
+                        "isError": True})
+        return _ok({"content": [{"type": "text", "text": text}]})
+    if method == "ping":
+        return _ok({})
+    return {"jsonrpc": "2.0", "id": req_id,
+            "error": {"code": -32601, "message": f"method not found: {method}"}}
+
+
+def handle(client: Client, msg: dict):
+    """The stdio wrapper: dispatch one message and write the reply to stdout."""
+    reply = handle_message(client, msg)
+    if reply is not None:
+        _respond(reply)
 
 
 def serve_stdio(client: Client, stdin=None, stdout=None) -> int:

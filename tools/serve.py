@@ -743,10 +743,24 @@ def mcp_server_default_budget() -> int:
     poor trade for one default in a code block.
     """
     try:
-        import mcp_server
-        return int(mcp_server.DEFAULT_BUDGET_TOKENS)
+        return int(_mcp_module().DEFAULT_BUDGET_TOKENS)
     except Exception:
-        return 200_000
+        # **Not 200,000.** That was this constant's original value and it was a false
+        # claim — ~800,000 characters in one response, which no model emits, taught four
+        # guards to approve a rewrite that would run out of room. A fallback that quotes
+        # the number the real constant no longer holds is the same lie with an extra step.
+        return 64_000
+
+
+def _mcp_module():
+    """The MCP protocol module — the tool catalogue and the JSON-RPC dispatch.
+
+    Imported lazily for `mcp_server_default_budget`'s reason: `/mcp` and the settings page
+    want it, and nothing else does, so a problem in it should cost those two rather than
+    the whole server. The import is cheap and cached by Python after the first call.
+    """
+    import mcp_server
+    return mcp_server
 
 
 #: Keys the settings page can mint. `push_key` is deliberately NOT here: it rides on a
@@ -3773,6 +3787,184 @@ def api_mcp_report():
 
 #: Findings reported per check. `page_report.py`'s CLI defaults to 15 for the same reason.
 _MCP_MAX_FINDINGS = 15
+
+
+# ---------------------------------------------------------------------------
+# The MCP endpoint a REMOTE client connects to
+# ---------------------------------------------------------------------------
+#
+# **`mcp_server.py` is a stdio server, and a stdio server cannot be reached from where
+# this is actually used.** Reported as *"Im using claude in apps on my phone and windows.
+# so like i have no server... There's no filesystem access anywhere in this program. I
+# don't understand what you've done."* — and that is right, it was built for the wrong
+# transport. A stdio MCP server is a PROCESS THE CLIENT LAUNCHES on the machine the client
+# runs on: it needs a Python interpreter, a checkout and a key file beside the client. An
+# account-level connector on claude.ai is the opposite arrangement — Anthropic's backend
+# connects OUT to an HTTPS URL, from infrastructure that will never run this repo — so
+# there is no machine to put a file on, and a phone most certainly is not one.
+#
+# So the transport was the only thing wrong, and the fix is small because of it. The work
+# is already here (`/api/mcp/*`), the key tiers are already here, and the JSON-RPC
+# dispatch is already written and transport-agnostic. This route is the HTTPS mouth on the
+# same body: `mcp_server.handle_message` decides what every method does for BOTH, so the
+# two transports cannot drift about which tools exist or what a refusal says.
+#
+# **The loopback client is what makes that reuse honest.** `call_tool` takes a client with
+# `.get`/`.post` and turns a tool call into a request against `/api/mcp/*`; reimplementing
+# the eight tools' argument marshalling here would be a second copy of the one thing most
+# worth having one of. `_McpLoopbackClient` duck-types it and dispatches through the REAL
+# WSGI stack, so a tool call over the connector takes exactly the route, the auth check
+# and the guards an external call takes. The cost is a nested dispatch per tool call,
+# which at this volume is nothing.
+
+class _McpLoopbackClient:
+    """`mcp_server.Client`'s interface, answered in-process instead of over the network.
+
+    It goes through `app.test_client()` rather than calling the view functions directly,
+    and that is deliberate: the routes read `request.args`, check `_api_auth` and build
+    their own JSON, so dispatching for real is the only version where the connector and
+    an external HTTP caller cannot get different answers. The key travels in the header
+    exactly as it would from outside, so the per-route tier checks still do the deciding —
+    this class grants nothing.
+    """
+
+    def __init__(self, key: str, curate_key: str = "",
+                 budget: int = 0):
+        self.key = key
+        #: Advertised tools follow this, via `mcp_server.tools_for`. Empty means the
+        #: curation tools are not offered at all, which is the honest shape: a tool that
+        #: always answers 501 costs the model a call and names no move it can make.
+        self.curate_key = curate_key
+        self.budget = budget or mcp_server_default_budget()
+
+    def _key_for(self, route: str) -> str:
+        if "/curate/" in route and self.curate_key:
+            return self.curate_key
+        return self.key
+
+    def _headers(self, route: str) -> dict:
+        return {"Authorization": f"Bearer {self._key_for(route)}",
+                "Accept": "application/json",
+                "X-Requested-With": "XMLHttpRequest"}
+
+    def get(self, route: str, **params) -> dict:
+        params.setdefault("budget", self.budget)
+        qs = {k: v for k, v in params.items() if v not in (None, "")}
+        return self._unwrap(app.test_client().get(
+            route, query_string=qs, headers=self._headers(route)), route)
+
+    def post(self, route: str, **body) -> dict:
+        body.setdefault("budget", self.budget)
+        return self._unwrap(app.test_client().post(
+            route, json=body, headers=self._headers(route)), route)
+
+    @staticmethod
+    def _unwrap(resp, route: str) -> dict:
+        """Turn a route's reply into a dict, or raise `ApiError` the way the real client
+        does — so a refusal reaches the model as text it can act on rather than as a
+        JSON-RPC error it cannot."""
+        try:
+            body = resp.get_json()
+        except Exception:                                      # noqa: BLE001
+            body = None
+        if not isinstance(body, dict):
+            raise _mcp_module().ApiError(
+                f"{route} did not answer JSON (HTTP {resp.status_code}). This is a bug in "
+                f"Lobotomy, not in your request; the server log has the detail.")
+        if resp.status_code >= 400:
+            raise _mcp_module().ApiError(body.get("error") or f"HTTP {resp.status_code}")
+        return body
+
+
+def _mcp_remote_auth():
+    """Which tier this connector presented, by comparing the bearer against both keys.
+
+    **The URL is one and the capability follows the key**, which is a departure from
+    "a route's address is its tier" and the right one here: an account-level connector is
+    configured once with a single URL and a single credential, so a second URL for the
+    curation tier would mean a second connector and a user choosing between them per
+    question. The authorization is unchanged — every tool call goes through the real
+    `/api/mcp/*` route, each of which checks its own key, so presenting `mcp_key` and
+    asking for a merge is refused there as it always was. This only decides which key is
+    forwarded and therefore which tools are ADVERTISED.
+
+    Fails closed, and compares with `hmac.compare_digest` for `_api_auth`'s reason: this
+    route needs no login, so a plain `!=` leaks the key to anyone who can time the reply.
+    """
+    write, curate = _api_key("mcp_key"), _api_key("curate_key")
+    if not write and not curate:
+        return None, ({"error": "MCP is not configured — generate a key on /settings",
+                       "code": "NOT_CONFIGURED"}, 501)
+    auth = request.headers.get("Authorization", "").strip()
+    if not auth.startswith("Bearer "):
+        return None, ({"error": "Authorization header required: Bearer <token>",
+                       "code": "UNAUTHORIZED"}, 401)
+    tok = auth[7:].strip()
+    # Curate first: that key reaches the write routes too, so matching it must not be
+    # masked by the write key, and a holder of it is entitled to the larger tool set.
+    if curate and hmac.compare_digest(tok, curate):
+        return _McpLoopbackClient(key=write or curate, curate_key=curate), None
+    if write and hmac.compare_digest(tok, write):
+        return _McpLoopbackClient(key=write), None
+    return None, ({"error": "Invalid API key", "code": "FORBIDDEN"}, 403)
+
+
+@app.route("/mcp", methods=["POST"])
+def mcp_endpoint():
+    """MCP over HTTPS: the URL you add as a connector in your Claude account.
+
+    One POST carries one JSON-RPC message (or a batch of them) and the reply comes back as
+    `application/json`. No session id, no event stream, nothing kept between calls — the
+    tools are stateless already, which is why the stateless shape of this transport costs
+    nothing here.
+
+    **`GET` deliberately answers 405**, which the transport spec permits for a server that
+    offers no standalone event stream. Holding an SSE stream open would park a thread of a
+    server that also renders the wiki and runs ingests, for a feature nothing here needs.
+
+    **Every call is logged with the method, the protocol version and the Accept header,
+    and that is the point.** I cannot test this against claude.ai from a development
+    sandbox, and the third-party accounts of what its connector sends disagree. An empty
+    log would then be unreadable in exactly the way CLAUDE.md has already been burned by —
+    "it never arrived" and "it arrived and I answered something it disliked" look the same
+    from here. One line per call tells us which.
+    """
+    try:
+        _mcp = _mcp_module()
+    except Exception as e:                                     # noqa: BLE001
+        log.exception("MCP endpoint unavailable")
+        return {"error": f"MCP module unavailable: {e}", "code": "UNAVAILABLE"}, 503
+
+    client, err = _mcp_remote_auth()
+    if err:
+        # 401 must carry WWW-Authenticate: a client that asks what scheme to use and is
+        # told nothing cannot retry with a credential it already has.
+        body, status = err
+        resp = make_response(body, status)
+        if status == 401:
+            resp.headers["WWW-Authenticate"] = 'Bearer realm="lobotomy"'
+        return resp
+
+    msg = request.get_json(silent=True)
+    batch = isinstance(msg, list)
+    msgs = msg if batch else [msg]
+    if not msgs or not all(isinstance(m, dict) for m in msgs):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "invalid request"}}, 400
+
+    log.info("MCP %s: %s (protocol %s, accept %s)",
+             "batch" if batch else "call",
+             ", ".join(str(m.get("method") or "?") for m in msgs),
+             request.headers.get("MCP-Protocol-Version", "-"),
+             request.headers.get("Accept", "-"))
+
+    replies = [r for r in (_mcp.handle_message(client, m) for m in msgs)
+               if r is not None]
+    if not replies:
+        # Every message was a notification. 202 with no body is what the spec asks for,
+        # and answering a notification is a protocol error some clients treat as fatal.
+        return "", 202
+    return (replies if batch else replies[0])
 
 
 # ---------------------------------------------------------------------------
