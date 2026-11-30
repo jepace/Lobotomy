@@ -209,6 +209,24 @@ class TierTest(_Base):
         self.assertTrue(is_error)
         self.assertIn("Invalid API key", text)
 
+    def _instructions(self, key):
+        st, body = self.rpc({"jsonrpc": "2.0", "id": 9, "method": "initialize",
+                             "params": {"protocolVersion": "2025-06-18"}}, key=key)
+        self.assertEqual(st, 200)
+        return body["result"].get("instructions", "")
+
+    def test_the_orientation_tier_matches_the_TOOL_tier_through_the_real_route(self):
+        """`test_mcp_instructions` pins `instructions_for` against a stub; this pins the
+        half that decides which tier a bearer gets, which is `_mcp_remote_auth`.
+
+        Telling a write-key client about merge_pages is `tools_for`'s own failure in the
+        prologue: it would spend a call discovering a tool it was never offered.
+        """
+        write, curate = self._instructions(WRITE_KEY), self._instructions(CURATE_KEY)
+        self.assertNotIn("merge_pages", write)
+        self.assertIn("merge_pages", curate)
+        self.assertIn(write.strip(), curate)
+
     def test_tools_list_matches_the_stdio_servers_own_answer(self):
         """Two transports, one catalogue. A divergence here is the drift this exists to
         prevent, and it would show up as a tool working in one client and missing in the

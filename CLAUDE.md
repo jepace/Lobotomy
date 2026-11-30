@@ -1783,6 +1783,17 @@ judgement; here the alternatives are concrete and already exist (an existing sec
 timeline entry, a page of the event's own), and the budget being per PAGE means the escape
 hatch of last resort is a different page, which is usually the right answer anyway.
 
+**A broad source still gets its many headings, and the reason is structural rather than a
+carve-out.** Asked *"if I ingest a wikipedia page on a new topic, one would expect a bunch
+of headers because it is a broad article; does that work in the new paradigm?"* It does: the
+budget lives in `append_section`'s new-section branch, and a broad article's headings do not
+arrive one `append_section` at a time. A new page is born whole from one `create_file` call,
+and a thin existing page is restructured with `update_file`. **What is counted is headings
+bolted onto an existing page one call at a time**, which is the shape of a changelog and not
+the shape of an article. `tests/test_section_budget.py`'s `ABroadArticleTest` pins all three
+paths, because they live in different functions and nothing else said out loud that only one
+of them is charged.
+
 The count is spent only once a write LANDS. Charging it at the check would spend the budget
 on a call the heading rules went on to refuse, so a model correcting a heading name would
 find the budget gone for a section it never created.
@@ -2875,6 +2886,54 @@ empty key, so the failure direction is closed.
 `mcp_key` reads every page in the wiki, so revoking one must not depend on the other. What
 makes it safe lives in that one function: it fails closed when no key is set rather than
 letting `"" == ""` authenticate everyone, and compares with `hmac.compare_digest`.
+
+**The connector learned every rule by refusal, which breaks a rule this file states**
+(`INSTRUCTIONS`, `CURATE_INSTRUCTIONS`, `instructions_for`). Asked *"Does the mcp have
+documentation somehow? Does it get good information on how to use it?"* — measured before
+changing anything: `initialize` returned `protocolVersion`, `capabilities` and
+`serverInfo` and **nothing else**, so the whole documentation surface was eight tool
+descriptions of 69–590 characters. `write_page` and `merge_pages` are genuinely good — each
+names what refuses it and points at the preferred tool — and `search_wiki` at 69 chars did
+not mention that the query takes `in:`, `tag:`, `after:`, `before:` or `OR` at all, so five
+filters that exist were unreachable by a client that could not guess them.
+
+The asymmetry is the finding: **the ingest agent gets the whole of `LOBOTOMY.md` prepended
+on every round, and the connector got nothing equivalent** — against this file's own line,
+*"a guard added in code needs a matching line in LOBOTOMY.md. Discovering a rule by refusal
+costs a round; reading it in the schema costs nothing."*
+
+`initialize`'s optional **`instructions`** field is the protocol's own slot for it, read
+once per session before any tool call. Four decisions:
+
+- **Over MCP a round is milliseconds, so the round-trip argument is weaker here and is not
+  the reason.** What justifies it is the two rules a client would otherwise satisfy by
+  writing something **wrong that nothing refuses**: a hand-written markdown link (stripped
+  by the autolinker later, so the write reports success) and a hand-written `## Sources`
+  (re-rendered from frontmatter on the next pass). Those are not latency, they are silently
+  discarded work — and a refused write is still a composed page thrown away.
+- **Tier-scoped, mirroring `tools_for`.** Describing `merge_pages` to a write-key client is
+  that function's own documented failure moved into the prologue: the model spends a call
+  discovering a tool it was never offered. The write key yields `curate_key=""` in
+  `_mcp_remote_auth`, so the two tiers already agree, and a test drives the real route
+  rather than a stub — pinning `instructions_for` alone would not have covered the half
+  that decides which tier a bearer gets.
+- **Deliberately short, and that is a cost decision.** It is sent every session whether or
+  not it is needed, so it carries only what cannot be derived from the tool list.
+  `LOBOTOMY.md` is ~56KB and is the *ingest* agent's operating document — a curation client
+  is editing pages that exist, not deciding how to fold in a source. A test bounds it and
+  says in its failure message that the answer to needing more is an MCP **resource** the
+  client can fetch on demand, not a longer prologue. Copying the schema in would be a
+  second place for those rules to drift, which is this file's most-repeated bug.
+- **Properties, not prose, in the tests.** This is a documentation string, so an assertion
+  pinned to its wording fails on every improvement to it — the grep trap in its natural
+  habitat. What is pinned is that each read-only page class is named, that the link rule and
+  the generated-section rule are stated, that the heading rules carry **both** halves of the
+  recent reversal (a client reasoning from "no dates in headings" picks the worse name), and
+  that the destructive call's `dry_run` default is stated.
+
+One fixture fault, the ordinary kind: `create_file` takes `body` and `update_file` takes
+`content`, and a test passing `content` to `create_file` was refused for having "no sections
+at all" while holding twelve.
 
 **Read-before-write needs no new machinery, which is worth knowing before the writes
 land.** These calls are stateless, so coverage from one does not survive into the next and

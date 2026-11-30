@@ -329,11 +329,21 @@ TOOLS = [
     },
     {
         "name": "search_wiki",
-        "description": "Full-text search across the wiki. Returns matching pages, best first.",
+        "description": (
+            "Full-text search across the wiki, best first. Keywords are AND-matched, "
+            "case-insensitive, against each page's text. Filters, space-separated with "
+            "the keywords: in:entities|concepts|sources|synthesis restricts to one "
+            "subdirectory, tag:<value> requires a frontmatter tag (tag:_todo lists pages "
+            "a merge left needing a summary rewrite), after:YYYY-MM-DD and "
+            "before:YYYY-MM-DD bound the page's created date, and OR separates "
+            "alternatives within a group ('tariff OR tariffs china' is (tariff|tariffs) "
+            "AND china). A hit is a path, a title and a score — read_page is how you see "
+            "any of the text."),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string"},
+                "query": {"type": "string",
+                          "description": "keywords plus optional in:/tag:/after:/before:"},
                 "limit": {"type": "integer", "description": "1-100, default 20"},
             },
             "required": ["query"],
@@ -525,6 +535,74 @@ def call_preview(name: str, args: dict, limit: int = 160) -> str:
     return out if len(out) <= limit else out[:limit - 1] + "…"
 
 
+#: Orientation returned from `initialize`, which is the protocol's own slot for it: a
+#: client prepends it to its context once per session, before any tool is called.
+#:
+#: **The gap it closes is one CLAUDE.md states as a rule and this server broke.** The
+#: ingest agent gets the whole of `LOBOTOMY.md` prepended on every round; a connector got
+#: eight tool descriptions and learned every invariant by REFUSAL — *"a guard added in
+#: code needs a matching line in LOBOTOMY.md. Discovering a rule by refusal costs a round;
+#: reading it in the schema costs nothing."* Over MCP a round is milliseconds rather than
+#: the ~60s it costs at `max_rpm: 1`, so this is cheaper rather than free — but a refused
+#: write is still a composed page thrown away, and two of these rules (links, generated
+#: sections) are ones a client would otherwise satisfy by writing something WRONG that
+#: nothing refuses.
+#:
+#: **Deliberately short, and that is a cost decision rather than taste.** It is sent every
+#: session whether or not it is needed, so it carries only what cannot be derived from the
+#: tool list and what a client would otherwise get wrong silently. `LOBOTOMY.md` is 56KB
+#: and is the ingest agent's schema, not this: a curation client is editing pages that
+#: exist, not deciding how to fold in a source.
+INSTRUCTIONS = """\
+Lobotomy is a personal knowledge wiki. An LLM reads each source once, at ingest, and
+writes what it learned permanently into pages under wiki/entities/, wiki/concepts/ and
+wiki/synthesis/; wiki/sources/ holds one immutable page per source. Nothing is retrieved
+at query time, so a page is only as good as what was written into it — which is what you
+are here to fix.
+
+Start with page_report. It measures what is mechanically wrong with a page (empty
+sections, duplicated paragraphs, summary drift, dumping grounds, dead or split links,
+sections too long for any tool to consolidate). Those are the findings whose repair is a
+judgement, which is the whole reason this server exists.
+
+Rules the guards enforce, so you do not have to discover them by refusal:
+
+- wiki/sources/ pages are READ-ONLY, and so are wiki/index.md and wiki/log.md. A source
+  page is the snapshot of what a source said; editing one rewrites the evidence a
+  synthesis was drawn from. raw/ is not reachable from here at all.
+- Never write a markdown link into a page. Links are generated: one autolinker owns every
+  internal link in the wiki, matching page titles, and hand-written ones are stripped. Write
+  the subject's name as plain prose and it will be linked.
+- The '## Sources' section is rendered from frontmatter. Do not write or edit it.
+- Headings are plain text: no links, no heading repeating the page's own title, every page
+  opens with '# <title>' and its sections are '##'. A trailing date qualifier is dropped
+  for you ('## Fiscal Challenges (2026)' becomes '## Fiscal Challenges'); a heading that
+  OPENS with a year is a named event and is kept ('## 2026 Midterm Elections').
+- Prefer replace_passage. write_page re-emits the whole page, which is honest under about
+  128KB and wasteful or impossible above it; quoting the passage you are changing costs a
+  few hundred characters instead.
+- Every write is revertable at /wiki/<path>/history, including a merge's deleted page.
+"""
+
+#: The extra paragraph a curate-keyed client gets. Kept out of `INSTRUCTIONS` for
+#: `tools_for`'s reason: describing a tool the key cannot call is worse than silence,
+#: because the model spends a call discovering the refusal.
+CURATE_INSTRUCTIONS = """\
+You also hold the curation tools, which are the two operations with wiki-wide reach:
+merge_pages deletes a page, and rename_page rewrites every inbound link to it. Both take
+dry_run, merge_pages defaults to it, and a merge refuses while the loser still says
+anything the survivor does not — that refusal, listing the lines, is the useful output.
+find_duplicate_pages is the report to read before deciding a merge is right at all.
+"""
+
+
+def instructions_for(client) -> str:
+    """Orientation for this client's tier. Mirrors `tools_for` and for the same reason."""
+    if getattr(client, "curate_key", ""):
+        return INSTRUCTIONS + "\n" + CURATE_INSTRUCTIONS
+    return INSTRUCTIONS
+
+
 def tools_for(client) -> list:
     """What this client can actually do. **Curation tools are advertised only when the
     curate key is present**, because a tool that always answers 501 NOT_CONFIGURED is
@@ -649,6 +727,9 @@ def handle_message(client, msg: dict):
             "protocolVersion": version,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "lobotomy", "version": "1"},
+            # The protocol's own slot for server documentation, and the only one a
+            # connector reads before its first tool call. See `INSTRUCTIONS`.
+            "instructions": instructions_for(client),
         })
     if method == "tools/list":
         return _ok({"tools": tools_for(client)})

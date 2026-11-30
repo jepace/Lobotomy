@@ -128,6 +128,58 @@ class TheBudgetTest(_Base):
         self.assertIn("One more will be refused", r)
 
 
+class ABroadArticleTest(_Base):
+    """A broad source legitimately produces a lot of headings, and the budget must not
+    touch that. Asked directly: *"if I ingest a wikipedia page on a new topic, one would
+    expect a bunch of headers because it is a broad article; does that work?"*
+
+    It does, and the reason is structural rather than a carve-out: the budget lives in
+    `append_section`'s new-section branch, and a broad article's headings do not arrive
+    one `append_section` at a time. A NEW page is born whole from one `create_file` call,
+    and an existing page is restructured with `update_file`. The budget counts
+    **headings bolted onto a page that already exists, one per call**, which is the shape
+    of a changelog and not the shape of an article.
+
+    Pinned here because the three paths are in different functions, so nothing else says
+    out loud that only one of them is charged.
+    """
+
+    def test_a_new_page_may_be_born_with_many_sections(self):
+        """create_file writes the whole page in one call. Twelve sections is an
+        encyclopedia article, not a pile."""
+        names = ["Overview", "History", "Etymology", "Geography", "Demographics",
+                 "Economy", "Government", "Culture", "Education", "Transport",
+                 "Notable People", "See Also"]
+        body = "# Tuvalu\n\n" + "".join(f"## {n}\n\nSomething about {n}.\n\n" for n in names)
+        r = agent.TOOL_FNS["create_file"](
+            {"path": "wiki/entities/tuvalu.md", "title": "Tuvalu", "type": "entity",
+             "body": body})
+        self.assertFalse(r.startswith("Error:"), r)
+        got = self.sections("entities/tuvalu.md")
+        for n in names:
+            self.assertIn(n, got)
+
+    def test_a_whole_page_rewrite_may_add_many_sections(self):
+        """The right move for a broad source landing on a thin existing page. update_file
+        needs full read coverage, which setUp has, and is not charged."""
+        names = ["Overview", "History", "Positions", "Elections", "Committees",
+                 "Business Career", "Personal Life"]
+        body = ("# Pete Ricketts\n\n"
+                + "".join(f"## {n}\n\nSomething about {n}.\n\n" for n in names))
+        r = agent.TOOL_FNS["update_file"]({"path": self.p, "content": body})
+        self.assertFalse(r.startswith("Error:"), r)
+        got = self.sections()
+        for n in names:
+            self.assertIn(n, got)
+
+    def test_only_append_section_is_charged(self):
+        """The discriminator stated as an assertion: the same seven headings that go
+        through `update_file` in one call are refused when bolted on one at a time."""
+        self.add("History")
+        self.add("Positions")
+        self.assertTrue(self.add("Elections").startswith("Error:"))
+
+
 class WhatItReplacesTest(_Base):
     def test_the_eight_dateless_names_are_what_this_catches(self):
         """The names from the real ingest. The date rule saw none of these."""

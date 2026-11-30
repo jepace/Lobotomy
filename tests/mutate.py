@@ -232,6 +232,14 @@ MUTATIONS = [
     # Asked "how do i add both keys" — you cannot, a connector carries one header, so the
     # curation key has to be a real superset or the write tools are advertised and answer
     # 501 for ever to anyone who generated only that one.
+    ("mcpinstr: initialize carries the orientation block",
+     '            "instructions": instructions_for(client),',
+     '            "instructions": "",',
+     "tools/mcp_server.py"),
+    ("mcpinstr: the orientation is scoped to the client's tier",
+     '    if getattr(client, "curate_key", ""):\n        return INSTRUCTIONS + "\\n" + CURATE_INSTRUCTIONS',
+     '    if True:\n        return INSTRUCTIONS + "\\n" + CURATE_INSTRUCTIONS',
+     "tools/mcp_server.py"),
     ("mcpremote: the curation key satisfies the write tier",
      '_KEY_SUPERSETS = {"mcp_key": ("mcp_key", "curate_key")}',
      '_KEY_SUPERSETS = {}',
