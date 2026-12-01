@@ -1357,6 +1357,11 @@ A fixture whose titles and prose do not overlap measures nothing. Measured:
     admitted by all-tokens-in-line:          282,632  ( 5.3%)   gate cost 0.40s
     regex invocations avoided:              1,911,509  (87.1%)
 
+End to end on that fixture (141KB page, 20,000 titles, 100% surviving the body prefilter):
+
+    warm autolink   203s -> 29.3s     6.9x
+    cold autolink   750s -> 624s      1.2x
+
 **The safety argument is one sentence: a title match cannot span a line break.** So "every
 `\w+` token of the title appears in THIS line" is a valid necessary condition — the
 identical argument the body prefilter already rests on, applied per line — and the subset
@@ -1402,6 +1407,26 @@ One case checked because it is the one that could cost links: "U.S. Department o
 tokenizes to `{u, s, department, of, justice}`, so prose writing "US Department of Justice"
 fails the new gate. Measured — **today's code does not link that either**, so nothing is
 lost. The body prefilter has the same weakness and has always had it.
+
+**The cold run barely moved, and what is left is REGEX COMPILATION — ~17,500 patterns at
+~34ms each.** `_title_alts` emits an alternative for every contiguous word sub-span of a
+multi-word title, so each pattern is large. `_title_regex_cache` pays this once per title
+per PROCESS, so it lands on the first writes after a restart (a deploy is a restart) and
+is free afterwards; the warm figure is the one an ordinary save sees.
+
+**Lazy compilation is the obvious fix and the measurement killed it.** The precedent is in
+this same function — `_upgrade` is compiled on the first line that could use it, deliberately
+— so deferring `combined` the same way looked free. Counted first: **17,494 of 17,696
+surviving titles (98.9%) pass the per-line gate on at least one line**, so 202 compilations
+would have been avoided out of 17,696. A single-word title like "Investigation" passes the
+gate wherever that word appears, and a single-domain wiki is full of them. The patch was
+not written. *Measuring a fix before building it is cheaper than measuring it afterwards.*
+
+That number is fixture-dependent in the optimistic direction — a 110-word vocabulary makes
+almost every title reachable, where real prose is more varied — so it is a floor on the
+saving rather than a verdict. It is recorded because the reasoning generalises: the
+per-title costs (compilation) and the per-pair costs (matching) have to be attacked
+separately, and this change only touched the second.
 
 **Still open:** `_build_title_map`'s mtime backstop is now ~20,000 `stat()` calls per
 autolink, and the entry below about 174 million of them for a whole-wiki relink has grown
