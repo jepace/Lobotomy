@@ -232,6 +232,13 @@ MUTATIONS = [
     # Asked "how do i add both keys" — you cannot, a connector carries one header, so the
     # curation key has to be a real superset or the write tools are advertised and answer
     # 501 for ever to anyone who generated only that one.
+    # The per-line token gate is a PREFILTER, not a guard: deleting it makes the
+    # autolinker slower and not wrong, so no test can catch its removal and none should
+    # claim to. What is mutable is its CORRECTNESS — a gate built on the wrong string, or
+    # one that goes stale, silently stops creating links.
+    ("linegate: the gate reads the folded, lowered line",
+     'lines_tokens = [frozenset(re.findall(r"\\w+", s)) for s in lines_lower]',
+     'lines_tokens = [frozenset(re.findall(r"\\w+", s)) for s in lines]'),
     ("mcpinstr: initialize carries the orientation block",
      '            "instructions": instructions_for(client),',
      '            "instructions": "",',

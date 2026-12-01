@@ -1328,6 +1328,85 @@ test took 13.8s to 9.4s. The probe is the longest `\w+` **token**, not the longe
 whitespace-word, because `noah's` is never found in a line spelling it `noah’s` — it would
 reject the line before the flexible pattern could match.
 
+**Ninety seconds to add seven links, and the prefilter stops helping exactly when it
+matters** (`lines_tokens`). Reported as a save that would not finish:
+
+    16:42:27  built title map with 19964 entries
+    16:43:56  autolink: linked 7 title(s) in wiki/entities/us-department-of-justice.md
+              (89.9s, 19960 titles checked)
+    16:43:56  POST /api/wiki/entities/us-department-of-justice.md/save -> 200 in 90051ms  << SLOW
+
+**The save itself was never in doubt** — `wiki_save` writes before it links, deliberately,
+so the text was on disk at 16:42:27 and the remaining 89 seconds bought seven links. Worth
+saying plainly to whoever reports this next: an edit that seems not to save has already
+saved.
+
+**The benchmark was wrong before it was right, for the fourth time in this file, and the
+way it was wrong IS the finding.** A 20,000-title fixture ran in **0.25s** — because its
+synthetic titles each ended in a unique number ("John Smith 1234"), so the body prefilter
+rejected 20,000 of 20,000 and the hot loop never ran. Rebuilt with titles and prose drawn
+from ONE vocabulary it took **203s warm**. So the driver is not the title count, it is
+**how many titles survive the prefilter**, and a wiki about one subject is the worst case
+by construction: 20,000 pages about American politics all carry "department", "justice",
+"united", "states", so a page about the Justice Department defeats the filter wholesale.
+A fixture whose titles and prose do not overlap measures nothing. Measured:
+
+    titles surviving the body prefilter:  17,696 of 20,000  (88%)
+    (title, line) pairs:                   5,308,800
+    admitted by the longest-token probe:   2,194,141  (41.3%)   gate cost 2.06s
+    admitted by all-tokens-in-line:          282,632  ( 5.3%)   gate cost 0.40s
+    regex invocations avoided:              1,911,509  (87.1%)
+
+**The safety argument is one sentence: a title match cannot span a line break.** So "every
+`\w+` token of the title appears in THIS line" is a valid necessary condition — the
+identical argument the body prefilter already rests on, applied per line — and the subset
+test is *5× cheaper* than the substring probe it supplements, because scanning a
+400-character line for a word costs more than a frozenset lookup. Built once per page, for
+the reason `lines_lower` is: per title it would be O(titles × lines) again, which is the
+cost being removed.
+
+Four things about it:
+
+- **The loop order is untouched, and that is the whole reason this is a performance change
+  rather than a behavioural one.** Inverting to lines-outer with a token→titles index is
+  the textbook fix and it would change the OUTPUT: the once-per-section record is shared
+  across titles, so processing title A over every line before title B is what decides
+  which of two names for one page takes a section's single mention. This file already
+  records that the sorted title map is load-bearing for output and not merely for
+  convergence; that is the line being respected.
+- **`lines_tokens[i]` must be kept in step at both substitution sites**, like
+  `lines_lower[i]`. A substitution removes link syntax as well as adding it, so the token
+  set genuinely changes. The direction happens to be forgiving — a stale set is a superset,
+  which admits more rather than less — but relying on that is exactly the fragility to
+  avoid, and the failure would be a missing link on precisely the lines that already got
+  one.
+- **Built from the FOLDED, lowered line.** From the raw line a title probing for `peter`
+  is rejected on a line spelling the name `Péter`, which is the `noah's` trap and then the
+  diacritics trap for a third time — and it fails as a *missing link*, not as an error. The
+  mutation for this change pins that, because there is nothing else to pin.
+- **It cannot be mutation-tested in the CAUGHT sense, and no mutation pretends otherwise.**
+  Deleting the gate makes the autolinker slower and not wrong, so no test can catch its
+  removal. This file's rule is "add a mutation whenever you add a guard" — this is a
+  prefilter, so what is mutable is its correctness rather than its presence.
+
+`tests/test_autolink_line_gate.py` is the oracle, `test_search_prefilter`'s shape with one
+improvement: it uses the **production regex** rather than a transcription, because
+`_autolink` leaves every candidate title's compiled pattern in `_title_regex_cache`, so
+running it once hands the real thing over. For every (title, line) pair the old gate
+admitted and the new one rejects, the regex must produce no change and no title-group
+match. It also asserts the fixture still defeats the body prefilter — without that, every
+other assertion in the module passes trivially over an empty candidate set, which is
+exactly how the first benchmark fooled me.
+
+One case checked because it is the one that could cost links: "U.S. Department of Justice"
+tokenizes to `{u, s, department, of, justice}`, so prose writing "US Department of Justice"
+fails the new gate. Measured — **today's code does not link that either**, so nothing is
+lost. The body prefilter has the same weakness and has always had it.
+
+**Still open:** `_build_title_map`'s mtime backstop is now ~20,000 `stat()` calls per
+autolink, and the entry below about 174 million of them for a whole-wiki relink has grown
+with the wiki. Untouched here for the reason that entry gives.
+
 **A comma in a title is optional in the text** (`_FLEX_CHARS[","]`), and the failure it
 fixes is a WRONG link rather than a missing one. A wiki holding "University of California"
 beside "University of California, Merced" linked prose saying *University of California
