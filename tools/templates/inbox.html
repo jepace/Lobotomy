@@ -158,6 +158,9 @@
   .prog-tool .tool-link:hover { color: var(--accent); text-decoration-color: var(--accent); }
   .prog-done  { font-size: 12px; font-weight: 700; color: var(--success); margin-top: 6px; }
   .prog-error { font-size: 12px; font-weight: 700; color: var(--danger);  margin-top: 6px; }
+  /* A cancellation is neutral, never red and never green: the user asked for it, nothing
+     is wrong, and nothing was written. Grey is this page's "neutral and reversible". */
+  .prog-note  { font-size: 12px; font-weight: 700; color: var(--text2);   margin-top: 6px; }
 
   .item-reader {
     display: none; border-top: 1px solid var(--border);
@@ -1198,6 +1201,7 @@ async function wikifyItem(name) {
     const tools = [];
     let seenCount = 0;
     let ingestedFlag = false;
+    let cancelledFlag = false;
     let done = false;
 
     while (!done) {
@@ -1218,6 +1222,13 @@ async function wikifyItem(name) {
             // row say nothing about whether anything is still happening.
             tools.push(window.agentEventLine(ev));
             progress.innerHTML = renderProgress(tools);
+          } else if (ev.type === 'cancelled') {
+            // A stop the USER asked for: Clear Queue, Drop, or cancelling the running
+            // job. Reported neutrally and, below, instead of "Ingest failed". The agent
+            // loops yield this with no `content`, so there is a default.
+            cancelledFlag = true;
+            progress.innerHTML += `<div class="prog-note">Stopped — ${ev.content ||
+              'the article is still in the reading list.'}</div>`;
           } else if (ev.type === 'error') {
             progress.innerHTML += `<div class="prog-error">Error: ${ev.content}</div>`;
           } else if (ev.type === 'done') {
@@ -1231,7 +1242,11 @@ async function wikifyItem(name) {
     }
 
     if (!ingestedFlag) {
-      progress.innerHTML += `<div class="prog-error">Ingest failed — no wiki page was created. Check errors above.</div>`;
+      // A cancellation is not a failure, and telling someone to "check errors above"
+      // after they pressed Clear Queue points them at their own instruction.
+      progress.innerHTML += cancelledFlag
+        ? `<div class="prog-note">Not ingested — stopped before it finished. Wikify again when you want it.</div>`
+        : `<div class="prog-error">Ingest failed — no wiki page was created. Check errors above.</div>`;
       btn.disabled = false;
       btn.textContent = 'Wikify';
       if (navChat) navChat.classList.remove('ai-busy');

@@ -1115,6 +1115,51 @@ RUNNING job, which makes dropping always safe — cancelling is the separate, lo
 and its confirm says what it costs (a part-written article, pages already changed left in
 place, the source not marked wikified so a re-run folds the whole thing in again).
 
+**Clearing the queue reported the user's own instruction as a failure.** Observed after
+pressing Clear Queue:
+
+    Error: Queue cleared before this job started — the article is still in the reading list.
+    Ingest failed — no wiki page was created. Check errors above.
+
+*"thats not an error, its what i said."* The text is accurate about the mechanism and
+wrong in register, and its last clause sends you hunting for a problem that does not
+exist — **principle 4 in the UI, failing from the other direction: a message must name a
+move that works, and "check errors above" names none when the error above is your own
+button press.**
+
+**The report named one of three, and reading it found the other two.**
+`{"type": "cancelled"}` was ALREADY emitted by both agent loops when a RUNNING job is
+cancelled, and already read by the worker to decide whether to call `on_done` — and
+**neither template handled it**, so a cancel fell through to the identical "Ingest failed"
+line. So the fix uses a vocabulary that existed rather than adding to it:
+
+| stop | was | now |
+|---|---|---|
+| Clear Queue (`drain`) | `error` | `cancelled` |
+| Drop one job (`drop`) | `error` | `cancelled` |
+| Cancel the running job | `cancelled`, ignored by both renderers | rendered |
+
+Three things it had to get right. **Both renderers, always** — `inbox.html` and
+`reader.html` tail the same stream and each has its own copy of the event loop, so a type
+handled in one and not the other reports a stop as a failure on whichever page you were
+looking at. **The flag, not just the notice**: rendering a neutral line and leaving
+`Ingest failed` unconditional underneath it looks correct and changes nothing, so the
+test requires `cancelledFlag` inside the not-ingested branch rather than merely present in
+the file. And **a default for missing `content`**, because `agent.py` yields a bare
+`{"type": "cancelled"}` with no message and a renderer interpolating it prints
+`undefined`.
+
+Colour follows the reading list's own rule — red is destructive, green is a state, so a
+stop the user asked for is **neither**, and `.prog-note` is grey.
+
+Three fixture faults in one run, all the ordinary kind and worth naming because they are
+the commonest way an hour goes: `parked_job_queue` takes a directory and is not a context
+manager, and **`submit` returns `(job_id, is_duplicate)`** — the test used the tuple as an
+id, so the event file it looked for never existed. The regex one is better: the
+not-ingested branch grew explanatory comments, so a window anchored 400 characters from
+`btn.disabled` stopped spanning it, and the test failed with the message written for
+exactly that — *"this test has stopped reaching the code it names"*.
+
 **Three test modules were each duplicating `JobQueue.__init__`'s attribute list**, so the
 two attributes this added broke all of them at once — fourteen errors in one run, none
 about the thing being tested. `harness.parked_job_queue` is the one fixture now.

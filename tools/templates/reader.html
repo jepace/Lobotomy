@@ -70,6 +70,8 @@
     .prog-line { color: var(--text2); font-family: monospace; padding: 1px 0; }
     .prog-done  { color: #34c759; font-weight: 700; margin-top: 6px; }
     .prog-error { color: #ff3b30; font-weight: 700; margin-top: 6px; }
+    /* A cancellation is neutral, never red: the user asked for it. */
+    .prog-note  { color: var(--text2); font-weight: 700; margin-top: 6px; }
 
     /* Article content */
     .reader-content {
@@ -182,6 +184,7 @@ async function ingestArticle() {
     const decoder = new TextDecoder();
     let buffer = '';
     let ingestedFlag = false;
+    let cancelledFlag = false;
 
     while (true) {
       const chunk = await reader.read();
@@ -196,6 +199,12 @@ async function ingestArticle() {
           if (ev.type === 'tool') {
             progress.innerHTML += `<div class="prog-line">⚙ ${ev.name}${ev.arg ? '  ' + ev.arg : ''}</div>`;
             progress.scrollTop = progress.scrollHeight;
+          } else if (ev.type === 'cancelled') {
+            // Must match inbox.html: both renderers tail the same event stream, so a
+            // stop handled in one and not the other reports as a failed ingest here.
+            cancelledFlag = true;
+            progress.innerHTML += `<div class="prog-note">Stopped — ${ev.content ||
+              'the article is still in the reading list.'}</div>`;
           } else if (ev.type === 'error') {
             progress.innerHTML += `<div class="prog-error">Error: ${ev.content}</div>`;
           } else if (ev.type === 'done') {
@@ -205,7 +214,9 @@ async function ingestArticle() {
       }
     }
     if (!ingestedFlag) {
-      progress.innerHTML += `<div class="prog-error">Ingest failed — no wiki page was created. Check fetch errors above.</div>`;
+      progress.innerHTML += cancelledFlag
+        ? `<div class="prog-note">Not ingested — stopped before it finished. Wikify again when you want it.</div>`
+        : `<div class="prog-error">Ingest failed — no wiki page was created. Check fetch errors above.</div>`;
       btn.disabled = false;
       btn.textContent = 'Wikify';
       return;

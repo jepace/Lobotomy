@@ -98,7 +98,9 @@ class JobQueue:
             return False
         try:
             with open(self._event_file(job_id), "a", encoding="utf-8") as fp:
-                fp.write(json.dumps({"type": "error",
+                # `cancelled`, not `error` — see drain(). Dropping one job from /queue is
+                # as deliberate as clearing all of them.
+                fp.write(json.dumps({"type": "cancelled",
                                      "content": "Removed from the queue before it started "
                                                 "— the article is still in the reading "
                                                 "list."}) + "\n")
@@ -235,7 +237,12 @@ class JobQueue:
                     self._pending_keys.remove(_dk)
             try:
                 with open(self._event_file(job_id), "a", encoding="utf-8") as fp:
-                    fp.write(json.dumps({"type": "error",
+                    # `cancelled`, not `error`: clearing the queue is what the user just
+                    # ASKED for, and reporting their own instruction back as a failure
+                    # ends with "Check errors above" pointing at nothing. The type already
+                    # exists — the agent loops yield it when a running job is stopped —
+                    # so this is using the vocabulary rather than adding to it.
+                    fp.write(json.dumps({"type": "cancelled",
                                          "content": "Queue cleared before this job started — "
                                                     "the article is still in the reading list."}) + "\n")
                     fp.write(json.dumps({"type": "done"}) + "\n")
