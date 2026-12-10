@@ -1115,6 +1115,47 @@ RUNNING job, which makes dropping always safe — cancelling is the separate, lo
 and its confirm says what it costs (a part-written article, pages already changed left in
 place, the source not marked wikified so a re-run folds the whole thing in again).
 
+**A dead worker looks exactly like a busy one** (`_worker`'s outer guard, `_abandon`).
+Reported from a screenshot: **"6 articles queued"** in the badge, the chat not busy, and
+every article in the list already finished. Those three cannot all be true of a healthy
+queue — between jobs the worker takes the next one immediately, so "jobs waiting, nothing
+running" is a sub-millisecond window and not a state you can photograph.
+
+`_worker`'s `while True` had **no outer `try`**. The inner one covered
+`stream_agent_turn`; everything around it did not — the tuple unpack, the lock block,
+`_save_pending`, `setup()`'s own error path, `_cleanup`, `task_done`. One unexpected
+exception in any of them ended the thread, and **nothing says so**: `submit` keeps
+accepting work, `status()` keeps counting it, the badge keeps rendering a number, and not
+one job runs again until a restart. **The queue looks busy precisely because it is dead.**
+
+That is this file's oldest shape once more — the chromium launcher whose breakage made 65
+tests SKIP, the module dropped from discovery, the zero-match mutation pattern: **the
+defect and its own symptom are the same thing.** So the recovery is loud, `log.exception`
+with the traceback rather than a quiet `continue`; a crash here is still a bug to find,
+what must not happen is the queue dying with it.
+
+What `_abandon` has to do is fixed by what a crash leaves behind, and each omission has
+its own failure: clear the running marker, or `status()` reports a job in flight for ever
+and every row the browser disabled stays disabled; release the dedupe key, or that article
+can never be wikified again (`drain` and `drop` release theirs for exactly this reason);
+terminate the event stream, or a browser tailing it waits out the idle timeout rather than
+being told anything. **`task_done` moved into a `finally`** — skipped, `join()` waits on
+that job for ever. And every step inside `_abandon` is wrapped on its own, because it runs
+*because* something already failed: a second failure there would propagate out and kill
+the thread the handler exists to save.
+
+**`test_mutation_anchors` earned its keep in milliseconds.** Wrapping the loop indented
+its body by four, which broke two unrelated anchors (`wikify: a finished job releases its
+key`, `queue: the RUNNING job is not re-queued on restart`) — guards that would have gone
+unverified until somebody ran the full mutation suite to the end. *An anchor is a
+dependency on a spelling, and indentation is a spelling.*
+
+**Not yet known to be the cause of the report**, and that is stated rather than implied:
+the screenshot is consistent with a dead worker and also with a stale badge in a tab that
+had been hidden, and only `/queue` or the log distinguishes them. This was fixed because
+the hole is real and produces exactly that state, not because it was proven to be this
+one.
+
 **Clearing the queue reported the user's own instruction as a failure.** Observed after
 pressing Clear Queue:
 

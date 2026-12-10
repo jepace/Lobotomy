@@ -189,6 +189,41 @@ class JobQueue:
             self._save_pending()
         return job_id, False
 
+    def _abandon(self, job_id: str) -> None:
+        """Let go of a job whose worker crashed outside the normal exit paths.
+
+        Three things have to happen or the failure outlives the job. The RUNNING marker
+        must clear, or `status()` reports a job in flight for ever and every row the
+        browser drew stays disabled. The dedupe key must be released, or that article can
+        never be wikified again — the same reason `drain` and `drop` release theirs. And
+        the event stream must be terminated, or a browser tailing it waits out the idle
+        timeout rather than being told anything.
+
+        Every step is wrapped on its own. This runs *because* something already failed,
+        so it is exactly the place where a second failure would be most expensive: it
+        would propagate out of the handler and kill the thread this exists to keep alive.
+        """
+        try:
+            with self._lock:
+                self._current_job_id = None
+                self._cancel_events.pop(job_id, None)
+        except Exception:                                   # noqa: BLE001
+            log.exception("abandon %s: could not clear the running marker", job_id)
+        try:
+            self._release_key(job_id)
+        except Exception:                                   # noqa: BLE001
+            log.exception("abandon %s: could not release the dedupe key — that article "
+                          "may refuse to wikify until a restart", job_id)
+        try:
+            with open(self._event_file(job_id), "a", encoding="utf-8") as fp:
+                fp.write(json.dumps({
+                    "type": "error",
+                    "content": "The ingest worker hit an unexpected error — the article "
+                               "is still in the reading list. See the server log."}) + "\n")
+                fp.write(json.dumps({"type": "done"}) + "\n")
+        except OSError:
+            log.warning("abandon %s: could not close out the event stream", job_id)
+
     def _release_key(self, job_id: str) -> None:
         """Forget a finished job's key. **Must happen on every exit path** — leak one and
         that article can never be wikified again, which is a worse failure than the
@@ -458,58 +493,78 @@ class JobQueue:
         from agent import stream_agent_turn
         while True:
             job_id, client, model, messages, system, on_done, stop_event, setup = self._q.get()
-            with self._lock:
-                self._current_job_id = job_id
-                # No longer WAITING. A job that was running when the process died is
-                # deliberately not resumed — if that article is what killed the server,
-                # re-queueing it is a crash loop that survives restarts.
-                _k = self._job_keys.get(job_id)
-                if _k in self._pending_keys:
-                    self._pending_keys.remove(_k)
-            self._save_pending()
-            if setup is not None:
-                try:
-                    setup()
-                except Exception as e:
-                    log.error("Job %s: setup() failed: %s", job_id, e, exc_info=True)
-            f = self._event_file(job_id)
-            log.info("Job %s started (model=%s, messages=%d)", job_id, model, len(messages))
-            cancelled = False
             try:
-                with open(f, "a", encoding="utf-8") as fp:
-                    for line in stream_agent_turn(client, model, messages, system,
-                                                  stop_event=stop_event):
-                        fp.write(line)
-                        fp.flush()
-                        try:
-                            ev = json.loads(line.strip())
-                            if ev.get("type") == "cancelled":
-                                cancelled = True
-                        except json.JSONDecodeError:
-                            pass
-                log.info("Job %s %s", job_id, "cancelled" if cancelled else "completed")
-            except Exception as e:
-                log.error("Job %s crashed: %s", job_id, e, exc_info=True)
-                with open(f, "a", encoding="utf-8") as fp:
-                    fp.write(json.dumps({"type": "error", "content": str(e)}) + "\n")
-                    fp.write(json.dumps({"type": "done"}) + "\n")
-                    fp.flush()
-            finally:
                 with self._lock:
-                    self._current_job_id = None
-                    self._cancel_events.pop(job_id, None)
+                    self._current_job_id = job_id
+                    # No longer WAITING. A job that was running when the process died is
+                    # deliberately not resumed — if that article is what killed the server,
+                    # re-queueing it is a crash loop that survives restarts.
+                    _k = self._job_keys.get(job_id)
+                    if _k in self._pending_keys:
+                        self._pending_keys.remove(_k)
+                self._save_pending()
+                if setup is not None:
+                    try:
+                        setup()
+                    except Exception as e:
+                        log.error("Job %s: setup() failed: %s", job_id, e, exc_info=True)
+                f = self._event_file(job_id)
+                log.info("Job %s started (model=%s, messages=%d)", job_id, model, len(messages))
+                cancelled = False
                 try:
-                    if on_done and not cancelled:
-                        try:
-                            on_done(messages)
-                        except Exception as e:
-                            log.error("Job %s: save_history failed: %s", job_id, e, exc_info=True)
+                    with open(f, "a", encoding="utf-8") as fp:
+                        for line in stream_agent_turn(client, model, messages, system,
+                                                      stop_event=stop_event):
+                            fp.write(line)
+                            fp.flush()
+                            try:
+                                ev = json.loads(line.strip())
+                                if ev.get("type") == "cancelled":
+                                    cancelled = True
+                            except json.JSONDecodeError:
+                                pass
+                    log.info("Job %s %s", job_id, "cancelled" if cancelled else "completed")
+                except Exception as e:
+                    log.error("Job %s crashed: %s", job_id, e, exc_info=True)
+                    with open(f, "a", encoding="utf-8") as fp:
+                        fp.write(json.dumps({"type": "error", "content": str(e)}) + "\n")
+                        fp.write(json.dumps({"type": "done"}) + "\n")
+                        fp.flush()
                 finally:
-                    # AFTER on_done, not before. on_done is what marks the article
-                    # wikified; releasing first opens a window in which the row still
-                    # offers Wikify and a click would queue a second, redundant ingest.
-                    # It is in its own finally because a leaked key makes that article
-                    # permanently un-wikifiable — worse than the duplicate it prevents.
-                    self._release_key(job_id)
-                self._cleanup()
-            self._q.task_done()
+                    with self._lock:
+                        self._current_job_id = None
+                        self._cancel_events.pop(job_id, None)
+                    try:
+                        if on_done and not cancelled:
+                            try:
+                                on_done(messages)
+                            except Exception as e:
+                                log.error("Job %s: save_history failed: %s", job_id, e, exc_info=True)
+                    finally:
+                        # AFTER on_done, not before. on_done is what marks the article
+                        # wikified; releasing first opens a window in which the row still
+                        # offers Wikify and a click would queue a second, redundant ingest.
+                        # It is in its own finally because a leaked key makes that article
+                        # permanently un-wikifiable — worse than the duplicate it prevents.
+                        self._release_key(job_id)
+                    self._cleanup()
+            except Exception:
+                # **The worker must outlive one bad job.** Everything above the inner
+                # try was unprotected — the tuple unpack, the lock block,
+                # `_save_pending`, `setup()`'s own error path, `_cleanup` — so one
+                # unexpected exception there killed this thread, and a dead worker is
+                # SILENT: the queue keeps accepting jobs, `status()` keeps reporting
+                # them as pending, and nothing ever runs again. Reported as "6 articles
+                # queued" with the chat idle and every article already finished.
+                #
+                # A crash here is a bug to fix, so it is logged with its traceback
+                # rather than swallowed; what must not happen is the QUEUE dying with
+                # it. Each piece of recovery is independently wrapped, because a
+                # failure while cleaning up after a failure must not kill the thread
+                # the handler exists to save.
+                log.exception("Job %s: worker loop crashed — recovering", job_id)
+                self._abandon(job_id)
+            finally:
+                # In a finally, and removed from the end of the body: a crash that
+                # skipped it would leave `join()` waiting on this job for ever.
+                self._q.task_done()

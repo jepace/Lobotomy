@@ -236,6 +236,25 @@ MUTATIONS = [
     # autolinker slower and not wrong, so no test can catch its removal and none should
     # claim to. What is mutable is its CORRECTNESS — a gate built on the wrong string, or
     # one that goes stale, silently stops creating links.
+    ("worker: one bad job does not kill the queue",
+     '                log.exception("Job %s: worker loop crashed — recovering", job_id)\n'
+     '                self._abandon(job_id)',
+     '                raise',
+     "tools/job_queue.py"),
+    ("worker: a crash still releases the dedupe key",
+     "        try:\n            self._release_key(job_id)\n        except Exception:",
+     "        try:\n            pass\n        except Exception:",
+     "tools/job_queue.py"),
+    ("worker: task_done runs even when the body crashed",
+     "            finally:\n"
+     "                # In a finally, and removed from the end of the body: a crash that\n"
+     "                # skipped it would leave `join()` waiting on this job for ever.\n"
+     "                self._q.task_done()",
+     "            finally:\n"
+     "                # In a finally, and removed from the end of the body: a crash that\n"
+     "                # skipped it would leave `join()` waiting on this job for ever.\n"
+     "                pass",
+     "tools/job_queue.py"),
     ("cancelnote: clearing the queue is not an error",
      '''fp.write(json.dumps({"type": "cancelled",
                                          "content": "Queue cleared before this job started — "''',
@@ -1375,8 +1394,8 @@ MUTATIONS = [
     # The release matters more than the guard: leak a key and that article can never be
     # wikified again, which is worse than the duplicate.
     ('wikify: a finished job releases its key',
-     '                    self._release_key(job_id)\n                self._cleanup()',
-     '                    pass\n                self._cleanup()',
+     '                        self._release_key(job_id)\n                    self._cleanup()',
+     '                        pass\n                    self._cleanup()',
      'tools/job_queue.py'),
     # A drained job never runs, so the worker's release never fires for it.
     ('wikify: drain releases the keys it drops',
@@ -1696,10 +1715,10 @@ MUTATIONS = [
     ('queue: the RUNNING job is not re-queued on restart',
      # Re-queueing it makes an article that crashes the server into a crash loop that
      # survives restarts.
-     '                _k = self._job_keys.get(job_id)\n'
-     '                if _k in self._pending_keys:\n'
-     '                    self._pending_keys.remove(_k)',
-     '                pass',
+     '                    _k = self._job_keys.get(job_id)\n'
+     '                    if _k in self._pending_keys:\n'
+     '                        self._pending_keys.remove(_k)',
+     '                    pass',
      'tools/job_queue.py'),
     ('queue: draining clears the restart mirror',
      '        if dropped:\n            self._save_pending()',
