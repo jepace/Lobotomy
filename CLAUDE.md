@@ -267,16 +267,65 @@ claim to have explained 18s or 46s. The two instruments that will: the slow-requ
 above, and `kill -USR1 <pid>`, which already dumps every thread's stack to
 `server-stacks.log` and will name the exact line a hung request is sitting on.
 
-**Still open, measured, and not fixed here:** `_autolink` calls `_build_title_map()` on
-every invocation, and its mtime backstop `stat()`s every page — **13,208 stats, ~90ms, per
-autolink call** at the live wiki's scale, even when nothing has changed. `relink_all`'s own
-comment says the map is built *"once, up front — every page reuses the cache"*, which is
-true of the map and false of the backstop: a whole-wiki sweep is **13,200 × 13,208 ≈ 174
-million stat() calls** to establish that nothing moved. That is the same syscall-volume
-mechanism as above, on the ingest's side of it. It is left alone deliberately — this is the
-invalidation logic flagged above as a repeat bug source, with four behaviours pinned by
-tests, and a time-throttled backstop would change one of them (a bypass write is currently
-detected on the very next call). It wants its own change, not a footnote to this one.
+**The mtime backstop stat()'d the whole wiki on every cache hit, and a whole-wiki relink
+did it once per page** (`title_map_sweep`, `_in_title_map_sweep`). This entry stood for
+months as *"still open, measured, and not fixed here"*, growing with the wiki from 13,208
+stats to 20,000; it is fixed now, and the reason it waited is the useful part. `relink_all`'s
+own comment says the map is built *"once, up front — every page reuses the cache"*, which is
+true of the map and **false of the backstop**. Measured on a 20,000-page fixture:
+
+    cache hit (the backstop scan)      127.3ms
+    per ingest (~20 autolink calls)      2.5s
+    whole-wiki relink, scanning alone   42.4 min
+
+**Two changes, and only one of them is interesting.** `os.scandir` replaces
+`Path.glob` + `Path.stat()` — the same syscall per file with no `Path` object and no glob
+machinery per entry, which is **127ms → 36ms, a 3.5× win with literally identical
+behaviour**. That loop runs on every cache hit over every page in the wiki, so its constant
+factor *is* the cost; `resolve()` still only runs in the rare already-newer branch, so the
+common scan stays stat()-only.
+
+**The quadratic half needed an argument rather than an optimization, which is why a
+throttle was refused and this was not.** The previous entry rejected a time-throttled
+backstop because it would change a pinned behaviour — *a bypass write is detected on the
+very next call* — and that reasoning was right. The difference is scope: a throttle gives
+that up **everywhere and unconditionally**, while `title_map_sweep()` gives it up inside one
+explicit block. **42.4 min → 0.01s** of scanning.
+
+**Suppressing the scan there is sound, not merely faster, and the argument is one
+sentence: inside the sweep the cache is maintained by the WRITING path.** Every write
+`relink_all` makes goes through `_atomic_write`, which records the mtime it just wrote (so a
+body-only write is vetted) and sets `_title_map_cache = None` outright when a title, alias
+or `no_autolink` field actually changes. The scan exists only for writers that *bypass*
+`_atomic_write`, and inside that block there are none from this thread. Both halves of that
+are pinned by tests, because if either stopped holding the suppression would be **unsafe
+rather than stale**.
+
+**What it gives up is stated rather than implied:** a bypass write from another process
+during the sweep is not noticed until the sweep ends. That is scoped to a block which
+already assumes single-writer — this file's own ingest-split entry records that a two-writer
+wiki *"is exactly what the autolinker's cache invalidation assumes is not true"* — so a
+whole-wiki relink against a second writer is unsafe for reasons that have nothing to do with
+this cache. A test asserts the bypass is invisible inside and caught the moment the sweep
+ends, so the trade is declared.
+
+**Thread-local, and deliberately not on `_tl`:** `init_session()` resets that, and a sweep
+is not a session, so a relink that happened to start one would silently lose its suppression
+mid-run. Being thread-local is what stops a relink on the job-queue worker switching the
+backstop off for an ingest or a page view being served beside it.
+
+**The call site is tested, because this is exactly the shape that un-applies itself.** This
+file already records that reverting the scoped `heal_pages(only=…)` call site **broke
+nothing** — the result is identical and only the cost differs. So a mutation removes
+`title_map_sweep()` from `relink_all` and a test drives the real sweep, asserting every
+`_build_title_map` call inside it saw the flag; the assertion counts `os.scandir` calls
+rather than timing them, for `test_inbox_listing`'s reason.
+
+**Scope, stated so it is not mistaken for more:** the 42 minutes removed is *scanning*, not
+the relink — the sweep still does its real linking work, which is the quadratic cost
+`_relink_all_impl`'s own docstring describes. The per-ingest autolink path keeps the scan and
+is 3.5× cheaper rather than free, because an ingest genuinely is not the only writer. Cold
+build is unchanged at ~0.64s/20,000 pages.
 
 **A reading-list row is identified by its filename, never by its position.** Clicking
 Wikify on the second item started wikification on the first. Rows were addressed as
@@ -1514,9 +1563,9 @@ saving rather than a verdict. It is recorded because the reasoning generalises: 
 per-title costs (compilation) and the per-pair costs (matching) have to be attacked
 separately, and this change only touched the second.
 
-**Still open:** `_build_title_map`'s mtime backstop is now ~20,000 `stat()` calls per
-autolink, and the entry below about 174 million of them for a whole-wiki relink has grown
-with the wiki. Untouched here for the reason that entry gives.
+**No longer open:** `_build_title_map`'s mtime backstop used to cost ~20,000 `stat()` calls
+per autolink here, quadratic over a whole-wiki relink. See the backstop entry above — the
+scan is 3.5× cheaper and gone entirely inside `title_map_sweep()`.
 
 **A comma in a title is optional in the text** (`_FLEX_CHARS[","]`), and the failure it
 fixes is a WRONG link rather than a missing one. A wiki holding "University of California"

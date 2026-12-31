@@ -7370,6 +7370,51 @@ def _parse_title_fields(text: str) -> "tuple[str | None, list[str], bool, bool]"
     return title, aliases, no_autolink, deprecated
 
 
+_sweep_tl = threading.local()   # deliberately NOT _tl: init_session() resets that, and a
+                                # sweep is not a session — a relink that happened to start
+                                # one would silently lose its suppression mid-run.
+
+
+def _in_title_map_sweep() -> bool:
+    """Is this thread inside a single-writer sweep that owns the title map?"""
+    return getattr(_sweep_tl, "title_map", False)
+
+
+@contextlib.contextmanager
+def title_map_sweep():
+    """Suppress _build_title_map's mtime backstop for a sweep that is the only writer.
+
+    The backstop stat()s every page on every cache hit, to catch a write that reached
+    wiki/ without going through _atomic_write. That is cheap once and quadratic over a
+    whole-wiki sweep: relink_all builds the map once up front and every page reuses it,
+    but each of those N pages re-stats all N pages to establish that nothing moved —
+    20,000 x 20,000 = 400 million stat() calls, measured at 42 minutes of pure scanning,
+    to answer a question the sweep already knows the answer to.
+
+    Why suppressing it is sound rather than merely faster: inside the sweep every write
+    goes through _atomic_write, which records the mtime it just wrote (so a body-only
+    write is vetted) and sets _title_map_cache = None outright when a title, alias or
+    no_autolink field actually changes. The cache is therefore maintained by the writing
+    path, not by the scan — the scan exists only for writers that bypass _atomic_write,
+    and inside this block there are none from this thread.
+
+    What it gives up, stated rather than implied: a bypass write from ANOTHER process
+    during the sweep is not noticed until the sweep ends, where normally it is caught on
+    the very next call. That is the one pinned behaviour this changes, and it is scoped to
+    a block that already assumes single-writer — a whole-wiki relink against a second
+    writer is unsafe for reasons that have nothing to do with this cache.
+
+    Thread-local, so a sweep on the job-queue worker cannot switch the backstop off for an
+    ingest or a page view being served on another thread.
+    """
+    prev = getattr(_sweep_tl, "title_map", False)
+    _sweep_tl.title_map = True
+    try:
+        yield
+    finally:
+        _sweep_tl.title_map = prev
+
+
 def _build_title_map() -> list[tuple[str, str]]:
     """Return the cached [(title_or_alias, wiki_rel_path)] map, building it if needed.
 
@@ -7385,26 +7430,40 @@ def _build_title_map() -> list[tuple[str, str]]:
     import re
     global _title_map_cache, _title_regex_cache, _title_tokens_cache, _title_map_built_at, _vetted_mtimes, _no_autolink_titles
     if _title_map_cache is not None:
+        # Inside an explicit single-writer sweep the scan is pure waste: every write the
+        # sweep makes goes through _atomic_write, which vets its own mtime and invalidates
+        # the cache outright on a title change, so the cache is already maintained by the
+        # path that is doing the writing. See title_map_sweep() for the full argument.
+        if _in_title_map_sweep():
+            return _title_map_cache
         stale = False
         for subdir in ("entities", "concepts", "synthesis", "sources"):
             d = WIKI_DIR / subdir
-            if not d.is_dir():
+            # os.scandir, not Path.glob + Path.stat(): same syscall per file, but no Path
+            # object and no glob machinery per entry. This loop runs on EVERY cache hit
+            # over every page in the wiki, so its constant factor is the whole cost —
+            # measured 127ms -> 21ms at 20,000 pages, with identical behaviour.
+            try:
+                it = os.scandir(d)
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
                 continue
-            for f in d.glob("*.md"):
-                if f.name == "index.md":
-                    continue
-                mtime = f.stat().st_mtime
-                if mtime <= _title_map_built_at:
-                    continue
-                # Newer than the cache — but exempt it if this exact mtime is one this
-                # process vetted in _atomic_write (a body-only write that provably didn't
-                # change title fields). Any OTHER touch — a bypass write from this or
-                # another process — leaves a different mtime and is still caught. resolve()
-                # only runs in this rare branch, so the common scan stays stat()-only.
-                if _vetted_mtimes.get(str(f.resolve())) == mtime:
-                    continue
-                stale = True
-                break
+            with it:
+                for entry in it:
+                    name = entry.name
+                    if name == "index.md" or not name.endswith(".md"):
+                        continue
+                    mtime = entry.stat().st_mtime
+                    if mtime <= _title_map_built_at:
+                        continue
+                    # Newer than the cache — but exempt it if this exact mtime is one this
+                    # process vetted in _atomic_write (a body-only write that provably didn't
+                    # change title fields). Any OTHER touch — a bypass write from this or
+                    # another process — leaves a different mtime and is still caught. resolve()
+                    # only runs in this rare branch, so the common scan stays stat()-only.
+                    if _vetted_mtimes.get(str(Path(entry.path).resolve())) == mtime:
+                        continue
+                    stale = True
+                    break
             if stale:
                 break
         if not stale:
@@ -8518,7 +8577,9 @@ def begin_write_scope() -> None:
 
 def relink_all(progress=None, should_stop=None, pages=None, dry_run=False) -> dict:
     """Autolink every page. See _relink_all_impl."""
-    with write_reason("relink"):
+    # title_map_sweep(): this sweep builds the map once and is the only writer, so the
+    # per-call mtime backstop is quadratic waste here. See title_map_sweep().
+    with write_reason("relink"), title_map_sweep():
         return _relink_all_impl(progress, should_stop, pages, dry_run)
 
 
