@@ -5071,6 +5071,120 @@ def _auto_write_log_entry() -> None:
     _prepend_log("\n".join(lines))
 
 
+# --- deferring the autolink to a background thread ----------------------------------
+#
+# Reported by a curation client deleting a duplicate paragraph from donald-trump.md:
+# *"The call failed after a long wait. The tool may have run. The outcome is unknown."*
+#
+# The outcome was not unknown to the SERVER. `_replace_text` calls `_atomic_write` and
+# only then `_autolink_now`, deliberately — a linking failure must not lose the text — so
+# at 496,625 characters against 22,174 titles the edit was durable and snapshotted in
+# history while the link pass ran on, and nginx answered before the route did. The client
+# got a timeout for work that had entirely succeeded, which is the worst available reply:
+# it cannot tell whether to retry, and on a page carrying several near-identical
+# paragraphs a retry is how you delete a second one.
+#
+# **This is `/save`'s fix, one door along.** That route did its capture before answering,
+# so a bookmarklet beacon sat behind a 44-second autolink, and the repair was to answer
+# first and do the work on a thread. The argument is stronger here, because the write is
+# ALREADY durable before the link runs: the reply ("Replaced N chars with M") does not
+# depend on the linking having happened, so nothing is lost by sending it first.
+#
+# **An overlapping write and link costs LINKS, never TEXT, and that is the whole safety
+# argument.** `_autolink` re-reads the page from disk rather than working from a snapshot,
+# so a pass that starts before a later edit picks that edit up. The one real race is two
+# writers reaching their final write together, and an edit's own `_atomic_write` is last,
+# so the loser is the link pass — the page keeps every character and loses some links,
+# which the next write or a relink repairs. Losing links is recoverable by construction;
+# losing a paragraph is not. That is the same direction `_autolink_now` already fails in,
+# where a raising link pass is logged and the write stands.
+#
+# Coalesced per page rather than serialized, because a cleanup client edits one page over
+# and over: a request arriving while a pass is running marks that page dirty and the
+# running pass goes round once more, instead of stacking a thread per edit.
+_LINK_THREAD = "deferred-autolink"
+_link_tl = threading.local()
+_link_pending: "dict[str, bool]" = {}   # rel -> another pass is wanted after this one
+_link_lock = threading.Lock()           # guards _link_pending ONLY — never held over a link
+
+
+def _in_deferred_autolink() -> bool:
+    """Is this thread inside a scope that collects pages instead of linking them?"""
+    return getattr(_link_tl, "defer", None) is not None
+
+
+@contextlib.contextmanager
+def deferred_autolink():
+    """Collect the pages written in this block and link them on a thread when it ends.
+
+    For a caller that answers over HTTP and must not hold the connection open for a link
+    pass over a very large page. The writes themselves are untouched and still go through
+    `_atomic_write`, so the text is durable and revertable before this scope exits; only
+    the linking moves.
+
+    Deliberately **not** on `_tl`: `init_session()` resets that, and `/api/mcp/replace`
+    calls `init_session()` inside the request, which would drop the scope half way
+    through and link inline after all — the exact stall being removed. `title_map_sweep()`
+    is thread-local for the same reason and the same precedent.
+
+    Yields the list, so a caller that wants to know what was queued can read it.
+    """
+    prev = getattr(_link_tl, "defer", None)
+    _link_tl.defer = []
+    try:
+        yield _link_tl.defer
+    finally:
+        queued = _link_tl.defer
+        _link_tl.defer = prev
+        reason = get_write_reason()
+        for rel in dict.fromkeys(queued):
+            _spawn_autolink(rel, reason)
+
+
+def _spawn_autolink(rel: str, reason: str = "relink") -> None:
+    """Link `rel` on a background thread, at most one pass per page at a time."""
+    with _link_lock:
+        if rel in _link_pending:
+            # A pass is already running for this page. Mark it dirty rather than starting
+            # a second: the running pass re-reads from disk, so one more round after it
+            # covers this edit too, and a client editing one page repeatedly cannot stack
+            # a thread per call.
+            _link_pending[rel] = True
+            return
+        _link_pending[rel] = False
+    threading.Thread(target=_autolink_worker, args=(rel, reason),
+                     daemon=True, name=_LINK_THREAD).start()
+
+
+def _autolink_worker(rel: str, reason: str = "relink") -> None:
+    """Run deferred link passes for one page until nothing more is wanted.
+
+    The `finally` is load-bearing rather than tidiness: leave `rel` in `_link_pending` and
+    `_spawn_autolink` will never start another pass for that page, so it silently stops
+    being linked for the life of the process — the leaked-dedupe-key failure the job queue
+    already documents, where the release is the risky half and not the guard.
+    """
+    try:
+        while True:
+            try:
+                with write_reason(reason or "relink"):
+                    linked = _autolink({"path": f"wiki/{rel}"})
+                if linked:
+                    log.info("deferred autolink: %s — %s", rel, linked)
+            except Exception:
+                # Never die quietly: a dead worker that left its marker behind looks
+                # exactly like a running one. The page is saved either way.
+                log.exception("deferred autolink failed for %s", rel)
+            with _link_lock:
+                if not _link_pending.get(rel):
+                    _link_pending.pop(rel, None)
+                    return
+                _link_pending[rel] = False      # consume the dirty flag, go round once
+    finally:
+        with _link_lock:
+            _link_pending.pop(rel, None)
+
+
 def _autolink_now(p: Path) -> None:
     """Link a page the moment it is written, rather than only at done().
 
@@ -5083,7 +5197,15 @@ def _autolink_now(p: Path) -> None:
     match, and means the page on disk is never in the unlinked state.
     """
     try:
-        _autolink({"path": f"wiki/{p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()}"})
+        rel = p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()
+    except (OSError, ValueError) as e:
+        log.warning("autolink after write failed for %s: %s", p, e)
+        return
+    if _in_deferred_autolink():
+        _link_tl.defer.append(rel)
+        return
+    try:
+        _autolink({"path": f"wiki/{rel}"})
     except (OSError, ValueError) as e:
         log.warning("autolink after write failed for %s: %s", p, e)
 

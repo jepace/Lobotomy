@@ -3710,6 +3710,78 @@ wrong**, and that reader is not the person who wrote the tool. Three defects sat
 schemas through a full mutation run and 2,136 green tests, because nothing in the suite
 reads a description the way a client does — as the only thing it knows.
 
+**A write that had entirely succeeded was reported as an unknown outcome**
+(`deferred_autolink`, `_spawn_autolink`, `_autolink_worker`, `_LINK_THREAD`). Reported by
+a curation client deleting a duplicate paragraph from `donald-trump.md`: *"The call failed
+after a long wait. The tool may have run. The outcome is unknown."*
+
+**It was not unknown to the server.** `_replace_text` calls `_atomic_write` and only then
+`_autolink_now` — deliberately, so a linking failure cannot lose the text — so at 496,625
+characters against 22,174 titles the edit was durable and snapshotted in history while the
+link pass ran on, and nginx answered before the route did. Verified after the fact by
+counting rather than by reasoning: the section had held several near-identical copies of
+that paragraph in the morning's `page_report`, and afterwards carried **exactly one** block
+with a ceasefire label and **one** paragraph containing its signature sentence — and the
+survivor was labelled *"Refinery Strikes"* where the deleted quote said *"Refineries
+Strikes"*. Different block. The deletion landed.
+
+**A timeout on a succeeded write is the worst available reply**, and worse than a slow one:
+the client cannot tell whether to retry, and on a page carrying several near-identical
+paragraphs a retry is how you delete a second one. It asked instead, which was right. On
+that page *every* `replace_passage` would have behaved this way, so for the length of a
+cleanup the tool had no usable success signal on the one page the cleanup was aimed at.
+
+**This is `/save`'s fix one door along, and the argument is stronger here.** That route did
+its capture before answering, so a bookmarklet beacon sat behind a 44-second autolink; the
+repair was to answer first and work on a thread. Here the work the reply describes is
+*already finished* when the link pass starts — `"Replaced N chars with M"` does not depend
+on linking having happened — so sending the reply first gives up nothing at all.
+
+**The safety argument is one sentence: an overlapping write and link costs LINKS, never
+TEXT.** `_autolink` re-reads the page from disk rather than working from a snapshot, so a
+pass that starts before a later edit picks that edit up. The one real race is two writers
+reaching their final write together, and an edit's own `_atomic_write` is last — so the
+loser is the link pass, and the page keeps every character while losing some links, which
+the next write or a relink repairs. That is the same direction `_autolink_now` already
+fails in, where a raising pass is logged and the write stands.
+
+**Coalesced per page rather than locked, and the rejected design is the instructive one.**
+A lock around the link alone is unsound — a later edit could write between the pass's read
+and its write. A lock around *write and link together* is sound and **buys nothing**: a
+cleanup client edits one page repeatedly, so call N+1 would block for the ninety seconds of
+call N's link and the stall would simply move. Coalescing fits what the client actually
+does: a request arriving while a pass runs marks that page dirty and the running pass goes
+round once more, so one page has at most one thread however many edits arrive.
+
+Four things it has to get right, each with its own mutation:
+
+- **The marker release is the risky half, not the guard.** Leave `rel` in `_link_pending`
+  and `_spawn_autolink` never starts another pass for that page, so it silently stops being
+  linked for the life of the process — the leaked-dedupe-key failure the job queue already
+  documents, where a leak makes an article permanently un-wikifiable. It is popped in a
+  `finally`, and the worker catches broadly and calls `log.exception`: a dead worker that
+  left its marker looks exactly like a running one, which is this file's oldest shape.
+- **Thread-local, and deliberately not on `_tl`.** `/api/mcp/replace` calls
+  `init_session()` *inside* the request, which resets that — so a scope kept there would be
+  dropped half way through and the link would run inline after all, restoring the exact
+  stall. `title_map_sweep()` is separate for the same reason.
+- **The thread is NAMED** so a test can join it, and the join runs before the temp wiki's
+  globals are restored. A backgrounded pass outliving its `TempWiki` resolves `wiki/…`
+  against the real tree and writes into the repository, and the harness compares on exit,
+  which is too late — the `_BEACON_THREAD` lesson exactly.
+- **The call sites are tested**, because this is the shape that un-applies itself: this
+  file already records that reverting the scoped `heal_pages(only=…)` call site **broke
+  nothing**, the result being identical and only the cost differing. Mutations strip
+  `deferred_autolink()` from `/api/mcp/replace` and `_spawn_autolink` from
+  `/api/mcp/write`, and both are caught.
+
+**Scope, stated so it is not mistaken for more:** only the two MCP write routes defer. An
+ingest keeps linking inline, because nobody is holding a connection open for it and the
+page on disk should never be in the unlinked state while a session is still writing to it —
+which is `_autolink_now`'s whole reason for existing. What is given up is that a link pass
+losing a race is not retried automatically; the page keeps its text and the next write or a
+relink puts the links back.
+
 **Reading one section of a source page was refused as if it were a write**
 (`_section_guard`'s `for_write`). Reported mid-cleanup with six paths and the exact text:
 *"refused — wiki/sources/ pages are immutable… Put the information on the relevant entity or

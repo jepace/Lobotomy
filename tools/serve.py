@@ -173,7 +173,9 @@ logging.getLogger("werkzeug").addFilter(_SuppressPollingPaths())
 from config import (cfg_get, cfg_bool, cfg_int, validate_config,
                     cfg_active_provider, cfg_provider, cfg_available_models,
                     cfg_all_providers, cfg_write_llm)
-from agent import (REPO_ROOT, WIKI_DIR, RAW_DIR, page_display_title, _H1_RE,
+from agent import (
+    deferred_autolink,
+    _spawn_autolink,REPO_ROOT, WIKI_DIR, RAW_DIR, page_display_title, _H1_RE,
                    tool_arg_preview, parse_tool_args, _decode_stray_escapes,
                    fm_scalar, fm_quote, parse_tags_line, first_desc_line,
                    _page_section_names,
@@ -3513,18 +3515,16 @@ def api_mcp_write():
         begin_write_scope()
         with write_reason("mcp-rewrite"):
             _atomic_write(p, content)
-        linked = ""
-        try:
-            linked = _autolink({"path": f"wiki/{rel}"})
-        except (OSError, ValueError) as e:
-            # The page is saved; a linking failure must not be reported as a failed write,
-            # which is the ordering wiki_save pins too — losing the text to a link would
-            # be the worse trade.
-            log.warning("api_mcp_write: autolink failed for %s: %s", rel, e)
-        log.info("api_mcp_write %s: %d -> %d chars; %s",
-                 rel, len(old), len(content), linked or "no links changed")
+        # The page is saved at this point — history snapshot taken, ownership inherited —
+        # so the link pass is moved off the request rather than being allowed to decide
+        # whether this write is reported as having happened. A linking failure was already
+        # non-fatal here; now it is also non-blocking. See agent.deferred_autolink().
+        _spawn_autolink(rel, "mcp-rewrite")
+        log.info("api_mcp_write %s: %d -> %d chars; linking deferred",
+                 rel, len(old), len(content))
         return {"ok": True, "path": f"wiki/{rel}", "bytes": len(content),
-                "autolink": linked, "revert": f"/wiki/{rel}/history"}
+                "autolink": "running in the background",
+                "revert": f"/wiki/{rel}/history"}
 
 
 @app.route("/api/mcp/replace", methods=["POST"])
@@ -3558,17 +3558,24 @@ def api_mcp_replace():
                 "code": "BAD_ARGS"}, 400
     rel = p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()
     init_session()
-    with output_budget(_mcp_budget()):
-        begin_write_scope()
-        with write_reason("mcp-edit"):
-            res = _replace_text({"path": f"wiki/{rel}", "old_text": old_text,
-                                 "new_text": new_text})
+    # deferred_autolink(): _replace_text writes with _atomic_write and THEN links, so the
+    # edit is durable before this scope exits — on a 500KB page the link pass alone ran
+    # past nginx's patience and the client was told the outcome was unknown for work that
+    # had succeeded. The scope survives init_session() above because it is not on _tl.
+    with deferred_autolink() as _queued:
+        with output_budget(_mcp_budget()):
+            begin_write_scope()
+            with write_reason("mcp-edit"):
+                res = _replace_text({"path": f"wiki/{rel}", "old_text": old_text,
+                                     "new_text": new_text})
     # The tool answers in prose for the model and starts refusals with "Error:", which is
     # the one thing that distinguishes a refusal from a success in its reply.
     if isinstance(res, str) and res.lstrip().startswith("Error:"):
         return {"error": res, "code": "REFUSED"}, 409
-    log.info("api_mcp_replace %s: %d -> %d chars", rel, len(old_text), len(new_text))
+    log.info("api_mcp_replace %s: %d -> %d chars; linking %s", rel, len(old_text),
+             len(new_text), "deferred" if _queued else "not needed")
     return {"ok": True, "path": f"wiki/{rel}", "result": res,
+            "autolink": "running in the background" if _queued else "not needed",
             "revert": f"/wiki/{rel}/history"}
 
 
