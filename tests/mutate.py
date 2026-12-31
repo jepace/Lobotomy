@@ -37,6 +37,34 @@ RUNNER = REPO / "tests" / "run_all.py"
 MUTATIONS = [
     # A merge was the one operation here that could not be undone: merge_page writes the
     # SURVIVOR and never the loser, so the unlink walked past _snapshot_version entirely.
+    ("create: a create needs the curate key, not the write key",
+     '    ok, err = _api_auth("curate_key")\n    if not ok:\n        return err\n    data = request.get_json(silent=True) or {}\n\n    path, perr = _mcp_path(data.get("path", ""))',
+     '    ok, err = _api_auth("mcp_key")\n    if not ok:\n        return err\n    data = request.get_json(silent=True) or {}\n\n    path, perr = _mcp_path(data.get("path", ""))',
+     "tools/serve.py"),
+    ("create: it refuses a page that already exists",
+     '    if p.exists():\n        # Not an error to work around',
+     '    if False:\n        # Not an error to work around',
+     "tools/serve.py"),
+    ("create: the directory must be one that gives a type",
+     "    if not page_type:\n        return {\"error\": f\"a page goes in entities/",
+     "    if False:\n        return {\"error\": f\"a page goes in entities/",
+     "tools/serve.py"),
+    ("create: the filename must be a slug",
+     "    if not _SLUG_RE.fullmatch(p.stem):",
+     "    if False:",
+     "tools/serve.py"),
+    ("create: an immutable destination is refused",
+     "    why = immutable_page_reason(p)\n    if why:\n        return {\"error\": why, \"code\": \"IMMUTABLE\"}, 400\n    if not page_type:",
+     "    why = None\n    if why:\n        return {\"error\": why, \"code\": \"IMMUTABLE\"}, 400\n    if not page_type:",
+     "tools/serve.py"),
+    ("create: a body cut off mid-thought is refused",
+     '        why = _truncation_refusal("", page, output_budget_tokens() * 4,\n'
+     '                                  bool(data.get("acknowledge_shrink")))\n'
+     '        if why:',
+     '        why = _truncation_refusal("", page, output_budget_tokens() * 4,\n'
+     '                                  bool(data.get("acknowledge_shrink")))\n'
+     '        if False:',
+     "tools/serve.py"),
     ("plural: a word that only looks plural is not folded",
      "    if last.endswith(_NOT_PLURAL_ENDINGS):\n        return key",
      "    if False:\n        return key"),

@@ -189,6 +189,13 @@ from agent import (REPO_ROOT, WIKI_DIR, RAW_DIR, page_display_title, _H1_RE,
                    output_budget, output_budget_tokens,
                    immutable_page_reason, _replace_text, _unlinked_len,
                    duplicate_page_groups,
+                   # For /api/mcp/curate/create. Imported by NAME rather than reached as
+                   # `agent.x`: serve.py has no module-level `import agent`, so that is a
+                   # NameError at runtime, and this file has already shipped one of those
+                   # inside a try/except that swallowed it. Binding the value is safe for
+                   # these three — a compiled regex and two constant tables, none of them
+                   # a path the test harness rebinds.
+                   ensure_h1, _SLUG_RE, _RENAME_DIR_TYPE,
                    rename_page as agent_rename_page,
                    merge_page as agent_merge_page)
 
@@ -3635,6 +3642,124 @@ def api_mcp_duplicates():
     return {"ok": True, "groups": groups[:_MCP_MAX_FINDINGS],
             "groups_total": len(groups),
             "pages_total": sum(len(g["pages"]) for g in groups)}
+
+
+@app.route("/api/mcp/curate/create", methods=["POST"])
+def api_mcp_create():
+    """Create a page that does not exist yet, for a caller holding `curate_key`.
+
+    **Asked for by a cleanup client trying to split a 500,000-character page**: *"write_page
+    can't create new ones; it refuses a path that doesn't exist… or I can only move material
+    to pages that already exist."* True — `_mcp_write_target` answers 404 on a missing file,
+    deliberately, because a whole-page rewrite of nothing is not a rewrite. But the repair
+    this project names for a RATCHET section is *splitting it into its own page*, and that
+    is unreachable without a way to make one.
+
+    **CURATE tier rather than write, and the reason is the write tier's own test.** That
+    tier is "touches ONE page and is revertable from that page's history" — and a create
+    fails the second half: a page that did not exist has no prior version, so
+    `/wiki/<path>/history` cannot undo it. Undoing a create means `merge_pages` or
+    `rename_page`, both of which are curate. A new page is also wiki-wide in the sense
+    rename is: its title enters the autolinker's map, so every page mentioning that name
+    links to it from the next relink onwards.
+
+    **It does NOT expose `create_file`.** That tool belongs to an ingest folding in a
+    source — it demands a source page first, derives `raw_source`, and enforces the heading
+    rules against a model composing blind over a forty-minute unattended run. A curation
+    client splitting a page it has read is doing none of that, and `done()`'s completeness
+    guards would refuse it outright. So this is the editor's shape, like `/api/mcp/write`:
+    the structural checks and nothing from the accretion machinery.
+
+    **The frontmatter is built here, not accepted from the caller**, which is the one place
+    this differs from `write_page` taking a whole document. `created`/`updated` must be real
+    dates; `type` is derivable from the directory and `heal_pages` repairs it from there
+    anyway, so letting a client set it only creates drift to repair; and `sources:` starts
+    empty because a topic page split off another page has no source of its own yet — the
+    next ingest that cites it will add one. `content` is therefore the BODY, and `ensure_h1`
+    puts the page's own heading on it.
+
+    Deliberately **not** rebuilding the index: `_rebuild_index` reads every page, and a
+    twenty-page split would pay that twenty times for a file the next ingest or restart
+    rebuilds anyway.
+    """
+    ok, err = _api_auth("curate_key")
+    if not ok:
+        return err
+    data = request.get_json(silent=True) or {}
+
+    path, perr = _mcp_path(data.get("path", ""))
+    if perr:
+        return perr, 400
+    p = REPO_ROOT / path
+    if p.exists():
+        # Not an error to work around: the caller wanted a new page and there is one there.
+        # Name the call that writes to it (principle 4) rather than only refusing.
+        return {"error": f"{path} already exists — use write_page to replace it, or "
+                         f"replace_passage to change part of it",
+                "code": "EXISTS"}, 409
+
+    # The directory decides `type:`, so a page outside the three content directories has no
+    # type to derive and no business being created here. wiki/sources/ is refused by
+    # immutable_page_reason below for its own reason: a source page is the snapshot of what
+    # a source said, and one invented by a curation pass is evidence of nothing.
+    parts = Path(path).parts
+    subdir = parts[1] if len(parts) > 2 else ""
+    page_type = _RENAME_DIR_TYPE.get(subdir)
+    why = immutable_page_reason(p)
+    if why:
+        return {"error": why, "code": "IMMUTABLE"}, 400
+    if not page_type:
+        return {"error": f"a page goes in entities/, concepts/ or synthesis/ — "
+                         f"{path} is in {subdir or 'wiki/'}",
+                "code": "BAD_DIR"}, 400
+
+    if not _SLUG_RE.fullmatch(p.stem):
+        # The correction is mechanical, so give it rather than restating the rule — the
+        # same reasoning rename_page's own slug refusal carries.
+        fix = re.sub(r"[^a-z0-9]+", "-", p.stem.lower()).strip("-")
+        hint = (f" Did you mean wiki/{subdir}/{fix}.md ?"
+                if fix and _SLUG_RE.fullmatch(fix) else "")
+        return {"error": f"filename is not a valid slug: {p.name}. Page files are "
+                         f"lowercase-hyphenated — letters, digits and single hyphens "
+                         f"only.{hint}", "code": "BAD_SLUG"}, 400
+
+    title = (data.get("title") or "").strip()
+    if not title:
+        return {"error": "title is required", "code": "NO_TITLE"}, 400
+    content = data.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return {"error": "content must be a non-empty string (the page BODY — the "
+                         "frontmatter is written for you)", "code": "BAD_CONTENT"}, 400
+
+    today = datetime.date.today().isoformat()
+    body = ensure_h1(content.strip() + "\n", title)
+    page = (f"---\ntitle: {fm_quote(title)}\ntype: {page_type}\ntags: []\n"
+            f"created: {today}\nupdated: {today}\nsources: []\n---\n\n{body}")
+
+    budget_tokens = _mcp_budget()
+    with output_budget(budget_tokens):
+        # Same truncation shape as a rewrite, against an empty "old": a body cut off at the
+        # token ceiling is a cut response whether or not a page was there before it.
+        why = _truncation_refusal("", page, output_budget_tokens() * 4,
+                                  bool(data.get("acknowledge_shrink")))
+        if why:
+            return {"error": f"refused — {why}", "code": "TRUNCATION"}, 409
+        rel = p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()
+        begin_write_scope()
+        with write_reason("mcp-create"):
+            _atomic_write(p, page)
+        linked = ""
+        try:
+            linked = _autolink({"path": f"wiki/{rel}"})
+        except (OSError, ValueError) as e:
+            # Saved before linked, the ordering wiki_save pins: losing the text to a link
+            # would be the worse trade.
+            log.warning("api_mcp_create: autolink failed for %s: %s", rel, e)
+        log.info("api_mcp_create %s: %d chars, type=%s; %s",
+                 rel, len(page), page_type, linked or "no links changed")
+        return {"ok": True, "path": f"wiki/{rel}", "type": page_type,
+                "bytes": len(page), "autolink": linked,
+                "note": "the wiki index is rebuilt by the next ingest or restart"}
 
 
 @app.route("/api/mcp/curate/rename", methods=["POST"])

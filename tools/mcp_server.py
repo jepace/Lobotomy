@@ -422,6 +422,31 @@ WRITE_TOOLS = [
 
 CURATE_TOOLS = [
     {
+        "name": "create_page",
+        "description": (
+            "Create a page that does not exist yet, so detail can be moved OFF an "
+            "oversized page and onto its own. write_page cannot do this — it refuses a "
+            "path that is not already a file. Give the BODY as `content`: the "
+            "frontmatter is written for you, and `type` comes from the directory, so "
+            "the path must be under wiki/entities/, wiki/concepts/ or wiki/synthesis/. "
+            "The filename must be a lowercase-hyphenated slug. Write plain prose and no "
+            "markdown links — the autolinker adds them, and it runs on the new page "
+            "immediately. Note that a create is the one write here that page history "
+            "cannot undo: the page had no earlier version, so reversing it means "
+            "merge_pages or rename_page."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string",
+                         "description": "wiki-relative, e.g. wiki/entities/canada-trade-war.md"},
+                "title": {"type": "string", "description": "the page's title: line and its H1"},
+                "content": {"type": "string",
+                            "description": "the body — '## Section' headings and prose, no frontmatter"},
+            },
+            "required": ["path", "title", "content"],
+        },
+    },
+    {
         "name": "find_duplicate_pages",
         "description": (
             "Groups of pages whose titles normalise to the same subject — five spellings "
@@ -489,7 +514,7 @@ TOOLS = TOOLS + WRITE_TOOLS
 #: about. Ordered, because dict order varies between calls and a preview that just took
 #: the first value showed the path on some calls and the section on others:
 #: `tool_arg_preview`'s own lesson, which is why `§` and `->` are positional here.
-_PREVIEW_ARGS = ("path", "section", "query", "loser", "survivor", "new_path", "new_title",
+_PREVIEW_ARGS = ("path", "section", "query", "loser", "survivor", "new_path", "title", "new_title",
                  "offset", "dry_run", "carry", "acknowledge_shrink")
 
 #: Arguments reported as a SIZE and never as text. `content` is a whole page and
@@ -593,6 +618,11 @@ merge_pages deletes a page, and rename_page rewrites every inbound link to it. B
 dry_run, merge_pages defaults to it, and a merge refuses while the loser still says
 anything the survivor does not — that refusal, listing the lines, is the useful output.
 find_duplicate_pages is the report to read before deciding a merge is right at all.
+
+create_page is here too, and it is what makes splitting an oversized page possible:
+write_page only ever replaces a page that exists. Moving detail off a page is the repair
+for a section too long for any tool to consolidate — write the destination first and
+confirm it, then shrink the source.
 """
 
 
@@ -658,6 +688,11 @@ def call_tool(client: Client, name: str, args: dict) -> str:
                         # how you delete a page you meant to preview.
                         dry_run=True if args.get("dry_run") is None
                         else bool(args.get("dry_run")))
+        return json.dumps(r, indent=1, default=str)
+    if name == "create_page":
+        r = client.post("/api/mcp/curate/create",
+                        path=args.get("path", ""), title=args.get("title", ""),
+                        content=args.get("content", ""))
         return json.dumps(r, indent=1, default=str)
     if name == "rename_page":
         r = client.post("/api/mcp/curate/rename",

@@ -1477,7 +1477,8 @@ class CurateToolGatingTest(unittest.TestCase):
             mcp_server.Client("https://x.example", "k", curate_key="c"))}
         self.assertEqual(names, {"read_page", "search_wiki", "page_report",
                                  "replace_passage", "write_page",
-                                 "find_duplicate_pages", "merge_pages", "rename_page"})
+                                 "find_duplicate_pages", "merge_pages", "rename_page",
+                             "create_page"})
 
     def test_the_key_is_picked_from_the_ROUTE_not_the_call_site(self):
         """So a curation route added later cannot be accidentally authenticated with the

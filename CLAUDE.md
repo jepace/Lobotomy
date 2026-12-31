@@ -3436,6 +3436,59 @@ loser still says anything the survivor does not — and the plural pairs make th
 *more* likely to fire, not less, since a singular and a plural page are the case most
 likely to each hold something the other lacks.
 
+**`write_page` could not create, so a page could be found too big and not split**
+(`/api/mcp/curate/create`, `create_page`). Reported by a cleanup client looking at a
+500,000-character `donald-trump.md` — two sections holding 73% of it, both past the
+rewrite budget: *"write_page can't create new ones; it refuses a path that doesn't exist…
+or I can only move material to pages that already exist."* True and deliberate —
+`_mcp_write_target` answers 404 on a missing file, because a whole-page rewrite of nothing
+is not a rewrite. But **RATCHET's own stated repair is splitting the section into its own
+page**, and that was unreachable from the tier meant to perform it.
+
+**CURATE tier, by the write tier's own test.** That tier is "touches ONE page and is
+revertable from that page's history", and a create fails the second half: a page that did
+not exist has no prior version, so `/wiki/<path>/history` cannot undo it — reversing one
+means `merge_pages` or `rename_page`, both curate. It is also wiki-wide in the sense a
+rename is: the new title enters the autolinker's map and every page naming it links there
+from the next relink.
+
+**It does not expose `create_file`.** That tool belongs to an ingest folding in a source —
+it demands a source page first, derives `raw_source`, and enforces the heading rules
+against a model composing blind over a forty-minute unattended run; `done()`'s completeness
+guards would refuse a curation call outright. So this is the editor's shape, like
+`/api/mcp/write`: containment, slug, `immutable_page_reason`, truncation — and nothing from
+the accretion machinery, for the same reason the write tier drops it.
+
+**The frontmatter is built server-side**, the one place this differs from `write_page`
+taking a whole document. `created`/`updated` must be real dates; `type` comes from the
+directory, which `heal_pages` repairs from anyway, so a client-set one is only drift
+waiting to be corrected; and `sources:` starts empty because a topic page split off
+another has no source of its own until an ingest cites it. `content` is therefore the
+BODY, and `ensure_h1` adds the page's own heading. The index is deliberately **not**
+rebuilt — `_rebuild_index` reads every page, and a twenty-page split would pay that twenty
+times for something the next ingest or restart does anyway.
+
+**The harness caught it writing into the REAL wiki, and the reason generalises.**
+`serve.py` does `from agent import REPO_ROOT, WIKI_DIR`, binding the VALUE, so `TempWiki`'s
+rebind is invisible to it — every MCP test module rebinds those three by hand. What is new
+is the failure DIRECTION: `read`, `write` and `replace` all require an existing file, so a
+stale root makes them 404 harmlessly; **a create has no such precondition and writes the
+page into whatever tree the stale root names.** The guards next door fail closed and this
+one fails open. Moot in production, where nothing rebinds them, and the reason the check
+matters more here than anywhere else in the file.
+
+Two ordinary faults on the way, both worth the shape rather than the detail. Four
+`agent.x` references — the documented `NameError`, since `serve.py` has no module-level
+`import agent`; fixed by adding the names to the import list, which is safe for these
+three because a compiled regex and two constant tables are not paths the harness rebinds.
+And an edit that spliced a method definition into the middle of `setUp`, so the key patch
+silently moved into the cleanup and every auth test answered 501: **a test that fails with
+the wrong status code is worth reading as a fixture fault before a code one.**
+
+Three tool-set pins failed and were UPDATED rather than loosened (`CURATE_ONLY`, the
+"8 tools" log assertion, `CurateToolGatingTest`). They exist to record the tier, so a
+suite still asserting the old one is worse than no assertion.
+
 **Three test faults, and the middle one is the one to remember.** A fixture used `PG&E`
 beside the full name and found no duplicate group, which is correct — `_norm_title_key`
 gives `pg and e` against `pacific gas and electric`, and the initialism is
