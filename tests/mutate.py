@@ -37,6 +37,21 @@ RUNNER = REPO / "tests" / "run_all.py"
 MUTATIONS = [
     # A merge was the one operation here that could not be undone: merge_page writes the
     # SURVIVOR and never the loser, so the unlink walked past _snapshot_version entirely.
+    ("plural: a word that only looks plural is not folded",
+     "    if last.endswith(_NOT_PLURAL_ENDINGS):\n        return key",
+     "    if False:\n        return key"),
+    ("plural: only the last word is folded",
+     "    parts = key.split()\n    last = parts[-1]",
+     "    parts = key.split()\n    last = parts[0]"),
+    ("plural: a plural group is labelled, not passed off as an exact one",
+     '        out.append({"key": singular, "match": "plural",',
+     '        out.append({"key": singular, "match": "exact",'),
+    ("plural: the fold does not restate a group the exact key already found",
+     "        if len(keys) < 2:\n            continue",
+     "        if False:\n            continue"),
+    ("plural: the ingest-time suggestion key does no stemming",
+     "def _norm_title_key(name: str) -> str:",
+     "def _norm_title_key(name: str) -> str:\n    return _singular_title_key(_norm_title_key_inner(name))\n\n\ndef _norm_title_key_inner(name: str) -> str:"),
     ("curate: the merged-away page is snapshotted before deletion",
      '        with write_reason("merge"):\n            _snapshot_version(loser, "")\n        loser.unlink()',
      "        loser.unlink()"),

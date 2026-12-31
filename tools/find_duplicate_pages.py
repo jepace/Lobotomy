@@ -31,7 +31,11 @@ if not groups:
 pages = sum(len(g["pages"]) for g in groups)
 print(f"{len(groups)} group(s), {pages} pages:\n")
 for g in groups:
-    print(f"  {g['key']}")
+    # Name the rule that found the group. A plural pair is a weaker guess than a spelling
+    # collision -- "Customs" the agency is not "Custom" the tradition -- and a reader who
+    # cannot tell them apart discounts both.
+    _how = "" if g.get("match", "exact") == "exact" else f"   [{g['match']} match]"
+    print(f"  {g['key']}{_how}")
     for pg in sorted(g["pages"], key=lambda x: -x["chars"]):
         print(f"      {pg['chars']:>7,}  {pg['path']}   \"{pg['title']}\"")
     print()

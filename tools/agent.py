@@ -5899,6 +5899,11 @@ def duplicate_page_groups() -> "list[dict]":
     answer about what a collision is. Source pages are excluded by design: they are
     one-per-ingest and share wording constantly, so every ingest would look like a
     duplicate.
+
+    Every group carries `match`: `exact` for the normalized-title collision above, and
+    `plural` for the weaker singular/plural fold (`_singular_title_key`). They are
+    reported apart, and exact first, because a report that cannot say which rule found a
+    pair makes its strong findings read like its guesses.
     """
     groups: dict = {}
     for p in wiki_pages():
@@ -5913,10 +5918,40 @@ def duplicate_page_groups() -> "list[dict]":
         if key:
             groups.setdefault(key, []).append(
                 {"title": title, "path": f"wiki/{rel.as_posix()}", "chars": len(text)})
-    out = [{"key": k, "pages": v} for k, v in groups.items() if len(v) > 1]
-    # Biggest groups first: the page with five spellings is the one worth starting on, and
-    # a stable sort on the key keeps two runs comparable.
-    out.sort(key=lambda g: (-len(g["pages"]), g["key"]))
+    out = [{"key": k, "match": "exact", "pages": v}
+           for k, v in groups.items() if len(v) > 1]
+
+    # **Singular/plural pairs are invisible to the key above**, which lowercases, strips
+    # parentheticals and legal suffixes and rejoins acronyms, and does no stemming at all
+    # — so "Tariff" and "Tariffs" are two unrelated strings and nothing ever reported
+    # them. Asked for after a cleanup pass could not find any of them and concluded the
+    # software could not list pages; the enumeration was never the gap, the matching rule
+    # was.
+    #
+    # A second pass over the KEYS rather than the pages, so the expensive half — reading
+    # every page — is still done once. A group is reported only when the fold brings
+    # together titles the exact key had kept apart (`len(keys) > 1`), so a set of
+    # spellings that already collided produces no second entry.
+    #
+    # Where both apply the two groups DO overlap, and that is deliberate: "Tariff" and
+    # "The Tariff" collide exactly, "Tariffs" folds onto them, and the plural group lists
+    # all three because the decision in front of the reader is which of the three
+    # survives. They carry the same `key` and are told apart by `match` — a plural group
+    # listing only the odd one out would make the reader assemble that view by hand.
+    by_singular: dict = {}
+    for k in groups:
+        by_singular.setdefault(_singular_title_key(k), []).append(k)
+    for singular, keys in by_singular.items():
+        if len(keys) < 2:
+            continue
+        out.append({"key": singular, "match": "plural",
+                    "pages": [pg for k in sorted(keys) for pg in groups[k]]})
+
+    # Exact collisions first, then the weaker plural ones; biggest group first within each,
+    # since the page with five spellings is the one worth starting on, and a tiebreak on
+    # the key keeps two runs comparable. Ordering by confidence matters here: a reader who
+    # meets a doubtful plural pair at the top trusts the whole report less.
+    out.sort(key=lambda g: (g["match"] != "exact", -len(g["pages"]), g["key"]))
     return out
 
 
@@ -7236,6 +7271,57 @@ def _norm_title_key(name: str) -> str:
     parts = s.split()
     while len(parts) > 1 and parts[-1] in _LEGAL_SUFFIXES:
         parts.pop()
+    return " ".join(parts)
+
+
+#: Endings that look like a plural `s` and are not: "class"/"business" (ss),
+#: "census"/"campus" (us), "analysis"/"crisis" (is), "Texas"/"atlas" (as), "chaos" (os).
+#: Folding one of these invents a word, and an invented word is what a false pair is made
+#: of. Checked BEFORE the -es rules, so "glasses" still folds to "glass" while "glass"
+#: itself is left alone.
+_NOT_PLURAL_ENDINGS = ("ss", "us", "is", "as", "os")
+
+#: Shortest last word this will fold. "its", "gas" and "bus" have nothing to say.
+_PLURAL_MIN_LEN = 4
+
+
+def _singular_title_key(key: str) -> str:
+    """`_norm_title_key`'s output with a plural folded off its LAST word.
+
+    **A second, weaker key for the duplicate REPORT only** — deliberately not folded into
+    `_norm_title_key`, which also feeds `lookup_titles`' SIMILAR suggestion at ingest time.
+    Naive `-s` stripping turns "Texas" into "texa" and "Physics" into "physic", and a key
+    that only ever asks a question can afford a bad guess where one steering a write
+    cannot.
+
+    **The safety argument is that a bad fold is invisible unless it collides.** This groups
+    titles that ALREADY EXIST, and a group of one is never reported — so "United States"
+    folding to "united state" costs nothing, because no page is called that. The fold is
+    only ever seen when two real pages land on it, and then it is a question for a human.
+    What remains is a genuine false pair where a plural is its own subject ("Customs" the
+    agency against "Custom" the tradition, "Arms" against "Arm"), which is why the group is
+    LABELLED `plural` rather than mixed in with the exact collisions: a report that cannot
+    say which rule fired makes the reader trust the strong findings less.
+
+    Only the LAST word is folded. The head noun of these titles is almost always final
+    ("Tariffs", "Sanctions", "2026 Elections"), and folding every word multiplies the
+    collisions without reaching more real pairs.
+    """
+    if not key:
+        return key
+    parts = key.split()
+    last = parts[-1]
+    if len(last) < _PLURAL_MIN_LEN or not last.endswith("s"):
+        return key
+    if last.endswith(_NOT_PLURAL_ENDINGS):
+        return key
+    if last.endswith("ies") and len(last) >= 5:
+        last = last[:-3] + "y"              # policies -> policy
+    elif last.endswith(("sses", "shes", "ches", "xes", "zes")):
+        last = last[:-2]                    # taxes -> tax, churches -> church
+    else:
+        last = last[:-1]                    # tariffs -> tariff
+    parts[-1] = last
     return " ".join(parts)
 
 

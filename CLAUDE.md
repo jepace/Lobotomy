@@ -3377,6 +3377,65 @@ Three decisions inside it:
   move it can make — and choosing by route means a curation route added later cannot be
   accidentally authenticated with the lesser key by whoever writes its `call_tool` branch.
 
+**"The tools can't list every page" was the wrong diagnosis of a real gap**
+(`_singular_title_key`, `duplicate_page_groups`'s second pass). An MCP client running a
+cleanup sweep could not find a single singular/plural duplicate and concluded *"the
+Lobotomy tools can't list every page, so the only way to find all the pairs is to read the
+wiki's filenames on Tigger"* — and asked for shell access to the jail.
+
+**The enumeration was never missing.** `duplicate_page_groups` already walks every page,
+and `wiki/index.md` already publishes the list. What is missing is in the matching rule:
+`_norm_title_key` lowercases, strips parentheticals and legal suffixes, rejoins acronym
+letters and drops a leading "the", and does **no stemming at all** — so "Tariff" and
+"Tariffs" are two unrelated strings that never shared a group. A shell would not have made
+the tool any better at finding the next pair, and it is exactly the second process on the
+jail that the MCP tier's whole design exists to avoid.
+
+**The workaround offered in the same breath was also wrong**, which is worth recording
+because it was checked afterwards rather than before: `read_page wiki/entities/index.md`
+is refused. `_read_file` blocks any page whose STEM is in `_WIKI_META_STEMS` (`log`,
+`index`), and the MCP read route shares `_read_file` rather than reimplementing it — so
+the per-directory indexes are blocked too, and the curate tier inherits a rule written for
+the ingest agent. The page renders fine at `/wiki/index.md` in a browser, so this is a
+scope rule rather than a boundary; whether the read tier should keep it is open and was
+not changed here.
+
+**The fold is a SECOND key, deliberately not folded into `_norm_title_key`.** That key
+also feeds `lookup_titles`' SIMILAR suggestion while an ingest is deciding where to write,
+and naive `-s` stripping turns "Texas" into `texa` and "Physics" into `physic`. A key that
+only ever asks a question can afford a bad guess; one steering a write cannot. A mutation
+pins the separation, because merging them is the easy wrong change.
+
+**The safety argument is that a bad fold is invisible unless it collides.** This groups
+titles that ALREADY EXIST and never reports a group of one, so "United States" folding to
+`united state` costs nothing — nothing is called that. The fold is only ever seen when two
+real pages land on it. What remains is a genuine false pair where a plural is its own
+subject — "Customs" the agency against "Custom" the tradition, "Arms" against "Arm" —
+which is why the group carries `match: "plural"` and sorts after the exact ones: **a
+report that cannot say which rule found a pair makes its strong findings read like its
+guesses.** Endings that only look plural are protected before the `-es` rules fire
+(`ss`/`us`/`is`/`as`/`os`), so `glass` survives while `glasses` still folds onto it, and
+only the LAST word is folded — the head noun is final in these titles, and folding every
+word multiplies collisions without reaching more real pairs.
+
+**The two groups overlap on purpose, and a test found the claim was overstated.** The
+first version of the comment said the `len(keys) > 1` condition "keeps it from restating
+the exact groups". It keeps it from emitting a *second* entry for spellings that already
+collided — but where both apply, the plural group lists the exact group's pages too:
+"Tariff" and "The Tariff" collide exactly, "Tariffs" folds onto them, and the plural group
+carries all three because the decision in front of the reader is which of the three
+survives. They share a `key` and are told apart by `match`, which is also why the test
+helper had to look groups up by rule: by key alone it silently returned whichever sorted
+first, and the assertion passed over the wrong group.
+
+**The sweep that prompted this named the constraint the tool must keep**: *"keep the merge
+step itself separate from detection… Export Control(s) needed its 'How It Works' section
+moved over, and Third-Country Deportation(s) had facts that existed on only one page."*
+That is already the shape — the scan is report-only and `merge_page` refuses while the
+loser still says anything the survivor does not — and the plural pairs make the refusal
+*more* likely to fire, not less, since a singular and a plural page are the case most
+likely to each hold something the other lacks.
+
 **Three test faults, and the middle one is the one to remember.** A fixture used `PG&E`
 beside the full name and found no duplicate group, which is correct — `_norm_title_key`
 gives `pg and e` against `pacific gas and electric`, and the initialism is
