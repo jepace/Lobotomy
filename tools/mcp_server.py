@@ -428,15 +428,16 @@ TOOLS = TOOLS + [
             "Add source pages to a page's sources: frontmatter WITHOUT re-emitting the "
             "page — one read and one write whatever the page's size, where write_page on "
             "a large page re-sends every character and can time out. Additive only: a "
-            "source records what the page rests on, so removing one is a page edit. A slug "
-            "naming no source page is refused rather than written, because a dead citation "
-            "reads as provenance. Use which_source first; do not guess."),
+            "source records what the page rests on, so removing one is a page edit. Takes "
+            "a bare slug or a full wiki/sources/... path, either way. One naming no source "
+            "page is refused rather than written, because a dead citation reads as "
+            "provenance. Use which_source first; do not guess."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "the page to cite them on"},
                 "sources": {"type": "array", "items": {"type": "string"},
-                            "description": "wiki/sources/... paths, e.g. from which_source"},
+                            "description": "source pages, as slugs or wiki/sources/... paths, e.g. from which_source"},
             },
             "required": ["path", "sources"],
         },
@@ -447,8 +448,11 @@ TOOLS = TOOLS + [
             "Which source a passage on a page came from, for citing it on a page you have "
             "moved it to. Quote ONE sentence. Every answer says how it was reached: a "
             "permanent provenance record and revision blame are exact, while source-page "
-            "candidates are a suggestion to confirm, not a finding. 'Unknown' is a real "
-            "answer — do not guess a source into frontmatter. Blame the page the text was "
+            "candidates are a suggestion to confirm, not a finding. THREE answers mean "
+            "nothing should be cited: 'unknown', 'pruned' (the page has been written to "
+            "more often than the revision store keeps, so the write that introduced the "
+            "passage is gone) and 'baselined' (the text predates the provenance record). "
+            "Never guess a source into frontmatter. Blame the page the text was "
             "written ON, not one it was moved to: a curation write names no source."),
         "inputSchema": {
             "type": "object",

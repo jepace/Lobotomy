@@ -365,6 +365,13 @@ MUTATIONS = [
      '            "serverInfo": {"name": "lobotomy", "version": server_version(client)},\n'
      '            "instructions": "",',
      "tools/mcp_server.py"),
+    ("citeslug: a bare slug resolves to its source page",
+     '        if not rel.startswith("sources/"):',
+     "        if False:"),
+    ("whichsource: the answers that mean do-not-cite are documented",
+     "nothing should be cited: 'unknown', 'pruned' (the page has been written to ",
+     "nothing should be cited. ",
+     "tools/mcp_server.py"),
     ("titlemapsweep: the sweep actually skips the backstop scan",
      "        if _in_title_map_sweep():\n            return _title_map_cache",
      "        if False:\n            return _title_map_cache"),

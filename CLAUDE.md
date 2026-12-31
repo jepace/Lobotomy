@@ -3667,6 +3667,49 @@ reason (a source is evidence of what the page rests on, so removing one is a pag
 asking which source a passage came from is to avoid guessing one into frontmatter, and a
 dead citation is worse than a missing one because it reads as provenance.
 
+**The first client to READ those schemas found three things wrong with them, and one was
+my own summary rather than the code.** A curation client opened both definitions before
+using either — *"I'll open both definitions now so I'm working from the schemas and not my
+guess"* — and reported back. All three held up:
+
+- **The confidence order was stated backwards, by me and not by the tool.** I had
+  described the three routes as *"in order of confidence: source-page search, revision
+  blame, provenance"*, and the schema says the opposite: *"a permanent provenance record
+  and revision blame are exact, while source-page candidates are a suggestion to confirm,
+  not a finding"*, with `which_source`'s own docstring reading **"best evidence first"**.
+  What I had actually read was this file's *"Route 1… is the one to reach for first"* —
+  which means **cheapest and most available** (it needed no code at all), not most
+  trustworthy. **Two orderings, collapsed into one.** The client said it would follow the
+  definition unless told otherwise, which was right, and the schema needed no change.
+- **Two of the three answers that mean "cite nothing" were undocumented.** The description
+  named `'Unknown'` while the code also emits a **pruned** answer (the page has been
+  written to more often than `_HISTORY_KEEP` holds, so the write that introduced the
+  passage is gone) and a **baselined** one (the text predates the provenance record). A
+  client meets those cold with no way to know they are not sources. This is the file's own
+  rule — *discovering a rule by refusal costs a round; reading it in the schema costs
+  nothing* — failing in its quietest form, since neither is a refusal: both are
+  successful answers that must not be acted on.
+- **`cite_sources` said "slug" in its prose and "wiki/sources/… paths" in its parameter**,
+  and the normalizer makes no such distinction: it strips a leading `/`, strips a `wiki/`
+  prefix, appends `.md`, and reduces anything not already under `sources/` to its
+  basename — so `nspm-7`, `nspm-7.md`, `sources/nspm-7.md` and `wiki/sources/nspm-7.md`
+  are one citation. The description now says it takes either, and **the claim is pinned
+  behaviourally as well**: a test cites one spelling and requires every other to come back
+  as `already`, which is only true if all four resolved to the same stored form.
+
+**Asserting on description TEXT is this file's oldest trap, and this is the exception that
+shows what the trap actually is.** The trap is grepping for a string when the BEHAVIOUR is
+what matters — a test that passes because a comment contains the word. Here the string IS
+the deliverable: it is the entire documentation a connector gets before its first call, so
+its content is the thing to pin. The slug-or-path half is a claim about the code, so that
+half gets a behavioural test too. **Which assertion is right depends on whether the string
+is describing the product or is the product.**
+
+The generalisable part: **the first reader of a description is the one who finds it
+wrong**, and that reader is not the person who wrote the tool. Three defects sat in two
+schemas through a full mutation run and 2,136 green tests, because nothing in the suite
+reads a description the way a client does — as the only thing it knows.
+
 **Reading one section of a source page was refused as if it were a write**
 (`_section_guard`'s `for_write`). Reported mid-cleanup with six paths and the exact text:
 *"refused — wiki/sources/ pages are immutable… Put the information on the relevant entity or

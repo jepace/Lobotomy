@@ -25,6 +25,7 @@ from harness import TempWiki
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import agent
+import mcp_server
 
 
 class _Base(unittest.TestCase):
@@ -355,3 +356,54 @@ class ReadingASourcePageSectionTest(_Base):
         out = agent._read_section({"path": "raw/story.md", "section": "Claims"})
         self.assertTrue(out.startswith("Error:"))
         self.assertIn("read", out)
+
+
+class TheDescriptionsMatchTheBehaviourTest(_Base):
+    """Reported by a curation client reading the schemas before using them: the
+    `which_source` description documented 'Unknown' and not the other two answers that
+    also mean "cite nothing", and `cite_sources` said "slug" in its prose while its
+    parameter said "wiki/sources/... paths" — a distinction the normalizer does not make.
+
+    Asserting on description TEXT is normally this project's oldest trap, but the trap is
+    grepping for a string when the BEHAVIOUR is the thing that matters. Here the string is
+    the deliverable: it is the only documentation a connector gets before its first call.
+    The slug-or-path claim is pinned behaviourally as well, below, because that one is a
+    claim about the code.
+    """
+
+    @staticmethod
+    def _described(name):
+        for t in list(mcp_server.TOOLS) + list(mcp_server.CURATE_TOOLS):
+            if t["name"] == name:
+                return t["description"]
+        raise AssertionError(f"no tool named {name}")
+
+    def test_which_source_names_every_answer_that_means_do_not_cite(self):
+        d = self._described("which_source").lower()
+        for answer in ("unknown", "pruned", "baselined"):
+            self.assertIn(answer, d,
+                          f"which_source can answer '{answer}' and a client meeting it "
+                          f"cold has no way to know what it means")
+
+    def test_cite_sources_says_which_spellings_it_takes(self):
+        d = self._described("cite_sources").lower()
+        self.assertIn("slug", d)
+        self.assertIn("wiki/sources/", d)
+
+    def test_a_bare_slug_and_a_full_path_are_the_same_citation(self):
+        # The behavioural half of the claim the description now makes.
+        self.start()
+        for slug in ("cook-2026-undertow",):
+            self.w.page(f"sources/{slug}.md", title=slug, type="source",
+                        body=f"# {slug}\n\n## Claims\n\n- A claim.\n")
+        spellings = ["cook-2026-undertow", "cook-2026-undertow.md",
+                     "sources/cook-2026-undertow.md", "wiki/sources/cook-2026-undertow.md"]
+        first = agent.cite_sources("wiki/entities/acme.md", [spellings[0]])
+        self.assertEqual(first["added"], ["sources/cook-2026-undertow.md"], first)
+        # every other spelling now reports it as already cited, which is only true if they
+        # all resolved to the one stored form
+        for s in spellings[1:]:
+            r = agent.cite_sources("wiki/entities/acme.md", [s])
+            self.assertEqual(r["already"], ["sources/cook-2026-undertow.md"],
+                             f"{s!r} did not resolve to the same citation: {r}")
+            self.assertEqual(r["added"], [], f"{s!r} was cited a second time: {r}")
