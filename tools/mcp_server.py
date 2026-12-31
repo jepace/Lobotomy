@@ -816,6 +816,50 @@ def handle_message(client, msg: dict):
             # connector reads before its first tool call. See `INSTRUCTIONS`.
             "instructions": instructions_for(client),
         })
+    if method == "server/discover":
+        # The stateless replacement for the `initialize` handshake (SEP-2575), added in
+        # protocol revision 2026-07-28, which servers MUST implement. Observed in the live
+        # log as `JSON-RPC error -32601: method not found: server/discover` — a connector
+        # probing for it, falling back cleanly, and telling us we are an era behind.
+        #
+        # **`supportedVersions` names the versions we ACTUALLY serve, not the revision that
+        # introduced this method**, and that is the whole judgement here. Answering
+        # "2026-07-28" would claim the modern era wholesale: no handshake, a protocol
+        # version in every request's `_meta`, an `MCP-Protocol-Version` header validated
+        # against it with `-32020` on mismatch, a required `Mcp-Method` header, `-32022`
+        # for an unsupported version, and 404 for an unknown method. We implement none of
+        # that. This file already records what claiming an unread wire shape costs — the
+        # server was built for the wrong transport entirely — so the honest answer is the
+        # one a modern client can act on: it learns we are legacy-era and uses `initialize`,
+        # which is exactly what it already does successfully.
+        #
+        # Identity goes in `_meta` under the namespaced key, NOT a top-level `serverInfo`.
+        # That is the one field a reasonable guess gets wrong, and it was read from the
+        # spec rather than inferred from `initialize`'s shape.
+        return _ok({
+            "resultType": "complete",
+            "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
+            "capabilities": {"tools": {}},
+            "_meta": {"io.modelcontextprotocol/serverInfo":
+                      {"name": "lobotomy", "version": "1"}},
+            "instructions": instructions_for(client),
+            # Caching hints are MANDATORY on a `resultType: "complete"` result.
+            #
+            # **`private`, where the spec's own example says `public`** — because this
+            # answer is scoped to the presented CREDENTIAL: a curate key is told about
+            # `merge_pages` and a write key is not, so a shared cache could serve one
+            # client's advertisement to another.
+            #
+            # **`ttlMs: 0`, deliberately, and the live symptom is the argument.** The
+            # advertised set changes the moment a key is generated or revoked, and this
+            # tier's own rule is that advertising a tool which then answers 403 is worse
+            # than not advertising it — the model spends a call discovering a tool it was
+            # never given. A stale catalogue is exactly what was observed: a connector
+            # still showing the eight tools from before three were added. The response
+            # costs well under a millisecond, so there is nothing to buy by caching it.
+            "ttlMs": 0,
+            "cacheScope": "private",
+        })
     if method == "tools/list":
         return _ok({"tools": tools_for(client)})
     if method == "tools/call":

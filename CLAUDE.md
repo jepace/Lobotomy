@@ -3436,6 +3436,63 @@ loser still says anything the survivor does not — and the plural pairs make th
 *more* likely to fire, not less, since a singular and a plural page are the case most
 likely to each hold something the other lacks.
 
+**`server/discover` — the probe in the log was a mandatory method we did not implement**
+(`handle_message`). Observed on the live server:
+
+    MCP server/discover | JSON-RPC error -32601: method not found: server/discover | 0ms
+
+Asked as *"whats that search error?"* It is not a search error, and the first guess — that a
+client was probing a non-standard method — **was wrong, which is why it was checked rather
+than asserted.** `server/discover` is in protocol revision **2026-07-28** and the current
+draft; it is the stateless replacement for the `initialize` handshake (SEP-2575), and
+**servers MUST implement it**. Nothing was broken: `-32601` is the spec's own required
+answer for a method a server does not implement, the client fell back, and the connector
+worked all session. The line existing at all is this file's MCP logging rule paying off —
+without it, "the connector never called" and "it called and I refused something" are
+indistinguishable.
+
+**The spec was READ, not inferred, and two fields a reasonable guess gets wrong:**
+
+- **Identity is `_meta["io.modelcontextprotocol/serverInfo"]`, NOT a top-level
+  `serverInfo`.** `initialize`'s shape does not carry over, and copying it would have
+  produced a field no client reads.
+- **`cacheScope` is `private` where the spec's own example says `public`**, because this
+  answer is scoped to the presented CREDENTIAL — a curate key is told about `merge_pages`
+  and a write key is not, so a shared cache could serve one client's advertisement to
+  another. Copying the example verbatim is the bug here.
+
+**`supportedVersions` names the versions we actually serve, and that is the whole
+judgement.** Answering `2026-07-28` would claim the modern era wholesale: no handshake, a
+protocol version in every request's `_meta`, an `MCP-Protocol-Version` header validated
+against it with `-32020` on mismatch, a required `Mcp-Method` header, `-32022` for an
+unsupported version, and **404 for an unknown method**. None of that is implemented. This
+file already records what claiming an unread wire shape costs — the server was built for the
+wrong transport entirely — so the honest answer is the one a modern client can act on: it
+learns we are legacy-era and uses `initialize`, which is exactly what it already does
+successfully.
+
+**The 404 rule is therefore a stated divergence rather than an oversight.** It belongs to
+the modern HTTP binding, which we do not claim; and flipping the status of every
+unknown-method reply risks a working connector reading `404` on the endpoint URL as
+"endpoint gone" rather than "method not found". Nothing observed needs it.
+
+**`ttlMs: 0`, and a live symptom is the argument.** Reported in the same hour: *"the refresh
+still shows the same 8 Lobotomy tools"* — the pre-session catalogue, against a server whose
+committed code advertises 11 to a curate key and 7 to a write key (verified by running
+`tools_for`, not by reading it). The server log settled where the staleness lived: three
+`MCP tools/list | ok, 8 tools` lines, **all of them before the restart**, and none after —
+so the connector never re-fetched from the new process, which is a claude.ai-side cache and
+not a server fault. The advertised set also changes the moment a key is generated or
+revoked, and this tier's own rule is that advertising a tool which then answers 403 is worse
+than not advertising it. The response costs under a millisecond, so caching buys nothing.
+
+**`test_mutation_anchors` earned its keep again, in milliseconds.** Adding this block gave
+`"instructions": instructions_for(client),` a second occurrence, which made an existing
+mutation **ambiguous** — `mutate.py` refuses that, so the guard would have gone unverified
+until somebody ran the full mutation suite to the end. Re-anchored on the preceding line.
+*An anchor is a dependency on a spelling, and a second copy of that spelling is as breaking
+as deleting it.*
+
 **Which source a passage came from, and the rule that it is never guessed** (`which_source`,
 `_record_provenance`, `_prose_keys`, `cite_sources`). Asked for by a curation client moving
 facts off the Trump page: *"for a few facts I moved, I couldn't tell which of the Trump

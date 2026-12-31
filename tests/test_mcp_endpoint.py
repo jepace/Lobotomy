@@ -588,3 +588,72 @@ class CallPreviewTest(unittest.TestCase):
         for t in mcp_server.TOOLS + mcp_server.CURATE_TOOLS:
             with self.subTest(tool=t["name"]):
                 self.assertTrue(mcp_server.call_preview(t["name"], {}).startswith(t["name"]))
+
+
+class ServerDiscoverTest(_Base):
+    """`server/discover` — the stateless replacement for the `initialize` handshake.
+
+    Observed in the live log as `JSON-RPC error -32601: method not found: server/discover`:
+    a connector probing for the method, falling back cleanly, and telling us we were a
+    protocol era behind. Added in revision 2026-07-28 (SEP-2575); servers MUST implement it.
+
+    The spec was READ rather than inferred, because this file already records what guessing
+    at this wire protocol cost once — the server was built for the wrong transport entirely.
+    Two fields a reasonable guess gets wrong are pinned here.
+    """
+
+    def _result(self, key=None):
+        st, body = self.rpc({"jsonrpc": "2.0", "id": "discover-1",
+                             "method": "server/discover"},
+                            key=key or CURATE_KEY)
+        self.assertEqual(st, 200, body)
+        self.assertNotIn("error", body, body)
+        return body["result"]
+
+    def test_it_is_answered_rather_than_refused(self):
+        self.assertEqual(self._result()["resultType"], "complete")
+
+    def test_identity_lives_in_meta_not_at_the_top_level(self):
+        """THE field a guess gets wrong: `initialize` has a top-level `serverInfo`, and
+        discover puts it under a namespaced `_meta` key instead."""
+        r = self._result()
+        self.assertNotIn("serverInfo", r)
+        self.assertEqual(r["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "lobotomy")
+
+    def test_it_reports_the_versions_we_actually_serve(self):
+        """**Not** the revision that introduced the method. Claiming 2026-07-28 would claim
+        the whole modern era — per-request `_meta`, a validated `MCP-Protocol-Version`
+        header, -32020, -32022, 404 for unknown methods — none of which is implemented. The
+        honest answer is one a modern client can act on: it learns we are legacy-era and
+        uses `initialize`, which is what it already does successfully."""
+        r = self._result()
+        self.assertEqual(r["supportedVersions"], list(mcp_server.SUPPORTED_PROTOCOL_VERSIONS))
+        self.assertNotIn("2026-07-28", r["supportedVersions"])
+
+    def test_the_caching_hints_are_present_and_private(self):
+        """Mandatory on a `resultType: "complete"` result. `private` where the spec's own
+        example says `public`, because this answer is scoped to the presented CREDENTIAL —
+        a curate key is told about merge_pages and a write key is not, so a shared cache
+        could serve one client's advertisement to another."""
+        r = self._result()
+        self.assertEqual(r["cacheScope"], "private")
+        self.assertEqual(r["ttlMs"], 0)
+
+    def test_the_advertisement_is_tier_scoped_like_tools_list(self):
+        """Which is also why it must not be cached across credentials."""
+        self.assertNotEqual(self._result(CURATE_KEY)["instructions"],
+                            self._result(WRITE_KEY)["instructions"])
+
+    def test_params_may_be_omitted(self):
+        """The spec does not say whether `params` is required for discover, so accepting
+        its absence is the permissive reading — and a client that sends none must not get
+        a crash."""
+        st, body = self.rpc({"jsonrpc": "2.0", "id": 9, "method": "server/discover"},
+                            key=CURATE_KEY)
+        self.assertEqual(st, 200, body)
+        self.assertIn("result", body)
+
+    def test_an_unknown_method_is_still_refused(self):
+        st, body = self.rpc({"jsonrpc": "2.0", "id": 3, "method": "server/invented"},
+                            key=CURATE_KEY)
+        self.assertEqual(body["error"]["code"], -32601)

@@ -351,9 +351,24 @@ MUTATIONS = [
     ("linegate: the gate reads the folded, lowered line",
      'lines_tokens = [frozenset(re.findall(r"\\w+", s)) for s in lines_lower]',
      'lines_tokens = [frozenset(re.findall(r"\\w+", s)) for s in lines]'),
+    # Anchored on the preceding line, because `server/discover` carries the same
+    # `instructions` field and the bare line now matches twice — mutate.py refuses an
+    # ambiguous anchor, and test_mutation_anchors caught it in milliseconds.
     ("mcpinstr: initialize carries the orientation block",
+     '            "serverInfo": {"name": "lobotomy", "version": "1"},\n'
+     '            # The protocol\'s own slot for server documentation, and the only one a\n'
+     '            # connector reads before its first tool call. See `INSTRUCTIONS`.\n'
      '            "instructions": instructions_for(client),',
+     '            "serverInfo": {"name": "lobotomy", "version": "1"},\n'
      '            "instructions": "",',
+     "tools/mcp_server.py"),
+    ("mcpdiscover: discover reports the versions we actually serve",
+     '            "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),',
+     '            "supportedVersions": ["2026-07-28"],',
+     "tools/mcp_server.py"),
+    ("mcpdiscover: the advertisement is not cached across credentials",
+     '            "cacheScope": "private",',
+     '            "cacheScope": "public",',
      "tools/mcp_server.py"),
     ("mcpinstr: the orientation is scoped to the client's tier",
      '    if getattr(client, "curate_key", ""):\n        return INSTRUCTIONS + "\\n" + CURATE_INSTRUCTIONS',
