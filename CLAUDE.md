@@ -3436,6 +3436,66 @@ loser still says anything the survivor does not — and the plural pairs make th
 *more* likely to fire, not less, since a singular and a plural page are the case most
 likely to each hold something the other lacks.
 
+**Nothing bounded how big ONE section gets, and past a point growth was the only legal
+operation** (`_section_ratchet_refusal`, `_append_section`'s existing-section branch).
+Reported from a live `donald-trump.md`: 500,000 characters, 731 sources, 2,351 links, with
+*"Key Policies & Actions (2026)"* at 148,000 and *"Second Presidential Term"* at 94,000 —
+**73% of the page in two sections**, each a pile of bolded one-paragraph news items in no
+order, plus a 35,000-character Overview running 87 mostly-dated sentences.
+
+**Two guards covered growth and the third case had none:**
+
+| growth | guard |
+|---|---|
+| new sections per page per session | `_new_section_budget` — the third is refused |
+| a **summary** section accreting dated news | `_accreted_dated_sentences` |
+| an **ordinary named** section growing | **nothing** |
+
+`_append_section` had no size check at all on its existing-section branch, so neither
+guard could fire: no new section was being created, and neither pile is a summary section.
+Every individual write was a small, legal addition to a section that permits additions.
+
+**The cap is not a size limit, it is the RATCHET condition stated as a precondition.**
+This file already documented the trap from the other side: past the rewrite budget
+`update_section` refuses the shrink, `allow_shrink` needs the section re-emitted whole and
+it exceeds the output budget, `update_file` is steered to the section tools far below that
+size — **and `append_section` still works.** So the guards did not merely fail to stop
+this; past a certain size they made growth the *only* legal operation, and `page_report`'s
+RATCHET check already said such a section **cannot be repaired by the agent at any cost**.
+The invariant that keeps the repair reachable is therefore the one to enforce: *a section
+must stay rewritable by the tools that maintain it.* The threshold is `_section_rewritable`
+— the same rule three other places already ask — rather than a fourth constant to drift,
+so it scales with the CALLER's budget like the rest of them.
+
+**Only the append path is capped, and `update_section` deliberately is not.** A write that
+lands over the cap by the update path is usually the REPAIR rather than the damage:
+consolidating 148,000 characters down to 40,000 is exactly the move this exists to make
+possible, and refusing it would block the fix while leaving the pile. That path is also
+self-limiting in a way appending is not — it re-emits the whole section, so it is bounded
+by the output budget at roughly twice the cap, and it is one deliberate write rather than
+accretion thirty ingests deep. A test pins that asymmetry, because capping both looks more
+complete and is worse.
+
+**Principle 4, with a wrinkle worth keeping: the worst case here is a refusal with no legal
+move at all**, since the section cannot be rewritten either. `add_timeline_entry` is named
+FIRST when the page has a Timeline, because it is the one tool here **not bounded by the
+model's output budget** — it re-sorts and re-renders the section in Python, so it keeps
+working at any size. Then a page of the subject's own, with the discriminator the model
+actually needs (*is this page the SUBJECT of what happened or a PARTICIPANT in it?*), then
+a smaller existing section. Links are discounted via `_unlinked_len`, like every other size
+guard here, because the page is autolinked and the agent writes plain prose.
+
+**Two fixture faults, and the second is this file's oldest trap in a new place.** The
+links-are-discounted test padded with `[Acme Corporation of America](…)` — whose DISPLAY
+TEXT is real prose and counts, so the fixture exceeded the cap on unlinked length too and
+proved nothing; it needs short display text and long URLs to separate raw bytes from
+discounted ones. And the test that follows the refusal's instructions set
+`_ctx().current_source_page` where the guard reads `_current_source_page`, so it created an
+unused attribute and left the guard seeing nothing — **a fixture that cannot reach the code
+it names**. That test matters more than the others: where a refusal names a call, following
+its instructions and asserting they succeed is the only version of the assertion that
+proves the move is reachable.
+
 **`write_page` could not create, so a page could be found too big and not split**
 (`/api/mcp/curate/create`, `create_page`). Reported by a cleanup client looking at a
 500,000-character `donald-trump.md` — two sections holding 73% of it, both past the

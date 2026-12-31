@@ -37,6 +37,15 @@ RUNNER = REPO / "tests" / "run_all.py"
 MUTATIONS = [
     # A merge was the one operation here that could not be undone: merge_page writes the
     # SURVIVOR and never the loser, so the unlink walked past _snapshot_version entirely.
+    ("ratchet: a section cannot grow past what any tool can rewrite",
+     "        _grown = _unlinked_len(_existing_text + \"\\n\\n\" + addition)\n        if not _section_rewritable(_grown):",
+     "        _grown = _unlinked_len(_existing_text + \"\\n\\n\" + addition)\n        if False:"),
+    ("ratchet: links are discounted, so the cap measures prose",
+     "        _grown = _unlinked_len(_existing_text + \"\\n\\n\" + addition)",
+     "        _grown = len(_existing_text + \"\\n\\n\" + addition)"),
+    ("ratchet: the refusal names the tool that works at any size",
+     "    moves = []\n    if _has_timeline:",
+     "    moves = []\n    if False:"),
     ("create: a create needs the curate key, not the write key",
      '    ok, err = _api_auth("curate_key")\n    if not ok:\n        return err\n    data = request.get_json(silent=True) or {}\n\n    path, perr = _mcp_path(data.get("path", ""))',
      '    ok, err = _api_auth("mcp_key")\n    if not ok:\n        return err\n    data = request.get_json(silent=True) or {}\n\n    path, perr = _mcp_path(data.get("path", ""))',

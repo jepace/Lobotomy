@@ -251,6 +251,18 @@ that breaks them, so it costs a round-trip to discover them the hard way:
    findable from everywhere it is mentioned for ever, while a section is remembered only
    where somebody put it.
 
+   **And a section that has outgrown what any tool can rewrite cannot be appended to.**
+   `append_section` is refused once a section's prose would pass about half your output
+   budget. This is not a tidiness rule: past that size `update_section` refuses to shrink
+   it, `allow_shrink` needs the whole section re-emitted and it will not fit, and
+   `update_file` was steered away long before — so appending becomes the *only* legal
+   operation and the section can never be consolidated again, by you or by any later
+   ingest. An observed page reached 500,000 characters that way, with two sections holding
+   73% of it, each a pile of one-paragraph news items. When you meet this refusal, do not
+   retry it: the material belongs in `add_timeline_entry` if it is dated, on a page of its
+   own if the page you are editing is a PARTICIPANT in the event rather than its SUBJECT,
+   or in a smaller section that already covers it.
+
    **A heading that names recency is refused however few you have made**: "## Recent
    Developments", "## Latest News", "## Current Updates". It is worse than a dated
    heading, which at least records which year it froze at — a section called "Recent

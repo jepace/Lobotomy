@@ -3062,6 +3062,78 @@ def _accreted_dated_sentences(section: str, old_text: str, new_text: str) -> "li
     return [s for s in _sentences(added) if _DATED_OPENER_RE.match(s)]
 
 
+def _section_ratchet_refusal(path: str, section: str, cmp_len: int,
+                             body: str, title: str) -> str:
+    """Why this append would leave the section beyond repair, as a refusal naming the moves.
+
+    **The guards bounded how many sections a page gains and how a summary grows, and
+    nothing bounded how big one ordinary section gets.** Measured on a live
+    `donald-trump.md`: 500,000 characters, with "Key Policies & Actions (2026)" at 148,000
+    and "Second Presidential Term" at 94,000 — 73% of the page in two sections, each a pile
+    of bolded one-paragraph news items in no particular order. `_new_section_budget` never
+    fired because no new section was being created, and `_accreted_dated_sentences` never
+    fired because neither is a summary section. Every individual write was a small, legal
+    addition to a section that permits additions.
+
+    **The cap is not a size limit, it is the RATCHET condition stated as a precondition.**
+    This file already documents the trap: past the rewrite budget `update_section` refuses
+    the shrink, `allow_shrink` needs the section re-emitted whole and it exceeds the output
+    budget, `update_file` is steered to the section tools far below that size — and
+    `append_section` still works. So the guards do not merely fail to stop this; past a
+    certain size they make growth the ONLY legal operation, and every future ingest can add
+    while none can ever consolidate. `page_report.py` reports that state and says plainly
+    that it **cannot be repaired by the agent at any cost**. The invariant worth holding is
+    therefore the one that keeps the repair reachable: *a section must stay rewritable by
+    the tools that maintain it.* The threshold is `_section_rewritable`, the same rule three
+    other places already ask, rather than a fourth constant to drift.
+
+    **Only the append path is capped, and `update_section` deliberately is not.** A write
+    that lands over the cap by the update path is usually the REPAIR rather than the damage
+    — consolidating 148,000 characters down to 40,000 is exactly the move this exists to
+    make possible, and refusing it would block the fix while leaving the pile. That path is
+    also self-limiting in a way appending is not: it re-emits the whole section, so it is
+    bounded by the output budget at roughly twice this cap, and it is one deliberate write
+    rather than accretion thirty ingests deep.
+
+    Principle 4: the refusal names calls, and which one fits depends on what the material
+    is. `add_timeline_entry` is named first when the page has a Timeline, because it is the
+    one tool here that is not bounded by the model's output budget at all — it re-sorts and
+    re-renders the section in Python, so it keeps working at any size.
+    """
+    _names = [n for _lvl, n in _page_section_names(body, title)]
+    _has_timeline = any(_norm_heading(n) == _norm_heading("Timeline") for n in _names)
+    _others = [n for n in _names if _norm_heading(n) != _norm_heading(section)]
+
+    moves = []
+    if _has_timeline:
+        moves.append("add_timeline_entry(path, date, text) — dated material belongs there, "
+                     "and that tool is not limited by this budget: it re-renders the "
+                     "section itself, at any size")
+    moves.append(
+        f"create_file for a page of this subject's own — the event, policy or dispute this "
+        f"paragraph is actually about — and write the detail there. A page is the only "
+        f"thing this wiki can LINK, so a subject with its own page is reachable from every "
+        f"page that mentions it, for ever; a paragraph buried in a 148,000-character "
+        f"section is reachable from nowhere. Ask whether {title!r} is the SUBJECT of what "
+        f"happened or a PARTICIPANT in it.")
+    if _others:
+        moves.append(f"update_section for a smaller section that already covers this: "
+                     f"{', '.join(_others[:12])}")
+
+    return (
+        f"Error: append_section refused — '{section}' in {path} is already "
+        f"{cmp_len:,} characters of prose (links discounted), and adding to it would leave "
+        f"it past the point where ANY tool can consolidate it.\n\n"
+        f"This is not a style note. Past this size update_section refuses to shrink it, "
+        f"allow_shrink needs the whole section re-emitted and it exceeds your output "
+        f"budget, and update_file is steered to the section tools well below it — so "
+        f"appending becomes the only legal operation and the section can never be tidied "
+        f"again, by you or by any later ingest. Do not retry this call; nothing about it "
+        f"will succeed.\n\n"
+        + "\n".join(f"{i}. {m}" for i, m in enumerate(moves, 1))
+        + "\n\nThe text is not wasted — it belongs in one of those places, not here.")
+
+
 def _summary_accretion_refusal(tool: str, path: str, section: str,
                                dated: "list[str]", others: "list[str]") -> str:
     """One refusal, shared by update_section and append_section so they cannot disagree
@@ -3704,6 +3776,17 @@ def _append_section(args: dict) -> str:
                        if _norm_heading(n) != _norm_heading(section)]
             return _summary_accretion_refusal("append_section", path, section,
                                               _dated, _others)
+        # And the growth nothing bounded: a section that outgrows what any tool can rewrite
+        # can only ever be appended to again. Checked AFTER the summary rule, which is the
+        # more specific finding where both apply — the same precedence _bad_headings keeps,
+        # and its refusal explains the rename this one cannot.
+        _grown = _unlinked_len(_existing_text + "\n\n" + addition)
+        if not _section_rewritable(_grown):
+            log.warning("append_section: refused %s '%s' — %d chars would be past the "
+                        "rewrite budget (%d)", path, section, _grown,
+                        output_budget_chars() // 2)
+            return _section_ratchet_refusal(path, section, _unlinked_len(_existing_text),
+                                            body, _fm_title(frontmatter))
         new_body = body[:at].rstrip() + "\n\n" + addition + "\n\n" + body[at:].lstrip("\n")
         where = f"appended to '{section}'"
         _created_note = ""
