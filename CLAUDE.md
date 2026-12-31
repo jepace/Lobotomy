@@ -3436,6 +3436,107 @@ loser still says anything the survivor does not — and the plural pairs make th
 *more* likely to fire, not less, since a singular and a plural page are the case most
 likely to each hold something the other lacks.
 
+**Which source a passage came from, and the rule that it is never guessed** (`which_source`,
+`_record_provenance`, `_prose_keys`, `cite_sources`). Asked for by a curation client moving
+facts off the Trump page: *"for a few facts I moved, I couldn't tell which of the Trump
+page's 731 sources they came from… I'd rather tell you than guess which ones they are."*
+Asked here as *"can you do anything about sources? I don't really see how this could be
+programmatically done"* — and the skepticism was worth testing, because most of it was
+already on disk.
+
+**Route 1 needed no code at all and is the one to reach for first.** Each `wiki/sources/`
+page holds the claims drawn from one article, `search_wiki` already supports `in:sources`,
+and the client already had that tool — so a distinctive phrase usually finds the page that
+reported it, at any age, because source pages are immutable and never pruned. It is a
+suggestion rather than proof (the wording there is the ingesting model's paraphrase), and
+`which_source` labels it as one.
+
+**Route 2 was also already stored and nobody could ask for it.** Every ingest revision
+stamps its source slug as the third `__` part of the filename, so the wiki has `git blame`.
+**The off-by-one is the whole risk, and it was verified against known ground truth rather
+than reasoned about**: revision `R_i` holds the content from BEFORE the write at `T_i`, so
+the write that INTRODUCED a passage is stamped on the revision immediately **below** the
+first one whose content contains it. Taking the stamp off the matching revision names the
+NEXT source along — wrong on every row. A three-ingest fixture with known answers is what
+established that; reading the storage comment was not enough.
+
+**And the honest limit, which inverts what I expected when I started: blame mostly fails on
+exactly the pages that need it.** `_HISTORY_KEEP` is 50 revisions per page, and a page with
+731 sources has had far more writes than that, so the revisions that introduced an old fact
+are long gone. It is exact where it answers and says "pruned" where it cannot.
+
+**Route 3 is the answer to "blame from the beginning of time, moving forward"** — the same
+information with the bytes thrown away: a 16-hex key per sentence and the source that first
+wrote it, appended to `wiki/.provenance/<page>.ndjson`, never pruned, tiny next to the
+revision copies it outlives.
+
+Five decisions in it, each of which was wrong in a first draft:
+
+- **A page first seen by the store is BASELINED, not attributed.** Recording "every sentence
+  I have not seen before came from the source I am ingesting now" would, on its first run
+  over a 500,000-character page, falsely attribute four thousand sentences to one article.
+  The first encounter writes every key with no source — *this text predates the record*,
+  which is the honest claim — and only later sentences are attributed.
+- **Nothing is attributed without LOCATING the passage.** The first version inferred
+  "introduced by the newest write" from the revision loop finding nothing, so any failure to
+  match produced a confident wrong source. It answered a baselined sentence with
+  `revision blame (exact)` naming the wrong article — **a guess wearing the label of a
+  finding, which is the one outcome this function exists to prevent.** Caught by a probe
+  with known answers, not by a test written afterwards.
+- **Headings are stripped before keying.** `_sentences` on a real page yields
+  `'# Acme ## Overview An older fact.'` as ONE sentence, because a heading carries no
+  terminal punctuation. That is consistent between writer and reader while both split the
+  whole page — which is why the record looked correct — and it breaks the moment a caller
+  asks about a passage on its own, which is the entire interface.
+- **`.ndjson`, not `.md`, and that is the safety argument rather than a detail.**
+  `wiki_pages()` is `rglob("*.md")` with one hand-written exclusion for `.history`, and this
+  file already records what a second such directory costs: a deleted page leaves a
+  `.history/entities/united.md/` DIRECTORY carrying its name, and a tool that forgot the
+  exclusion "found" the deleted page and repaired live links into the history store. A
+  non-`.md` store is invisible to every `*.md` walker **by construction**, rather than by an
+  exclusion N tools must each remember. Append-only for the matching reason: a torn append
+  costs one unparseable line the reader skips, where a rewritten JSON object would cost the
+  page's whole record.
+- **First writer wins**, because a sentence deleted and reintroduced by a later source was
+  still first said by the earlier one.
+
+**`cite_sources` is the other half, and it answers a reported timeout as well as a
+nuisance.** Reported as *"adding three sources to the midterms page means sending all 13,000
+characters again"*, alongside *"writes to the Trump page time out, even small ones, though
+they do eventually save"*. **It does not autolink, and that is the point rather than an
+omission**: the body is untouched, only the frontmatter list and the `## Sources` block
+rendered from it, which carries its own links — so the cost is one read and one write
+whatever the page's size, where a whole-page write of 500,000 characters spends ninety
+seconds in `_autolink` against 20,000 titles. Additive only, for `_merge_sources_field`'s
+reason (a source is evidence of what the page rests on, so removing one is a page edit), and
+**a slug naming no source page is refused rather than written** — the whole purpose of
+asking which source a passage came from is to avoid guessing one into frontmatter, and a
+dead citation is worse than a missing one because it reads as provenance.
+
+**Reading one section of a source page was refused as if it were a write**
+(`_section_guard`'s `for_write`). Reported mid-cleanup with six paths and the exact text:
+*"refused — wiki/sources/ pages are immutable… Put the information on the relevant entity or
+concept page instead"* — answering a question nobody asked, since nothing was being written.
+Reproduced in one call before the report's detail arrived. `_section_guard` is shared by
+`read_section`, `update_section` and `append_section`, and applied `immutable_page_reason` to
+all three; its own containment message said a page "can be **edited**". So `read_file`
+returned the page in full while `read_section` refused it, and the workaround was reading
+from the top with an offset — more rounds for the same bytes.
+
+**This is the Edit-button fix's shape arriving inverted.** There a write rule was MISSING
+from one of its doors; here it is PRESENT on a door that is not a write. And it was not
+merely a nuisance: `which_source`'s third route reads those very `## Claims`, so the bug
+blocked the provenance workflow being built in the same change. `for_write` defaults to
+`True`, so the two write callers keep the strict behaviour untouched and a section tool added
+later is strict until it says otherwise — the failure direction that costs a refusal rather
+than a bad write. Both halves are pinned, because the obvious fix breaks the other one.
+
+**Seven tier pins failed again and were updated rather than loosened**, which is now the
+routine cost of adding a tool: two tool-name sets, two counts in a log assertion, and
+`NoSecondWriterTest`'s argument table — the last of which asserts its own coverage
+(`set(args) == {tool names}`), so a tool cannot be added without being driven. That
+assertion earned its keep twice in this change.
+
 **Nothing bounded how big ONE section gets, and past a point growth was the only legal
 operation** (`_section_ratchet_refusal`, `_append_section`'s existing-section branch).
 Reported from a live `donald-trump.md`: 500,000 characters, 731 sources, 2,351 links, with

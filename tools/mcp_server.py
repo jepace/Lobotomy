@@ -420,6 +420,47 @@ WRITE_TOOLS = [
 ]
 
 
+# which_source is read-only, so it is in the BASE tier: every key gets it.
+TOOLS = TOOLS + [
+    {
+        "name": "cite_sources",
+        "description": (
+            "Add source pages to a page's sources: frontmatter WITHOUT re-emitting the "
+            "page — one read and one write whatever the page's size, where write_page on "
+            "a large page re-sends every character and can time out. Additive only: a "
+            "source records what the page rests on, so removing one is a page edit. A slug "
+            "naming no source page is refused rather than written, because a dead citation "
+            "reads as provenance. Use which_source first; do not guess."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "the page to cite them on"},
+                "sources": {"type": "array", "items": {"type": "string"},
+                            "description": "wiki/sources/... paths, e.g. from which_source"},
+            },
+            "required": ["path", "sources"],
+        },
+    },
+    {
+        "name": "which_source",
+        "description": (
+            "Which source a passage on a page came from, for citing it on a page you have "
+            "moved it to. Quote ONE sentence. Every answer says how it was reached: a "
+            "permanent provenance record and revision blame are exact, while source-page "
+            "candidates are a suggestion to confirm, not a finding. 'Unknown' is a real "
+            "answer — do not guess a source into frontmatter. Blame the page the text was "
+            "written ON, not one it was moved to: a curation write names no source."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "wiki-relative page the passage is on"},
+                "passage": {"type": "string", "description": "one sentence, quoted from the page"},
+            },
+            "required": ["path", "passage"],
+        },
+    },
+]
+
 CURATE_TOOLS = [
     {
         "name": "create_page",
@@ -515,6 +556,7 @@ TOOLS = TOOLS + WRITE_TOOLS
 #: the first value showed the path on some calls and the section on others:
 #: `tool_arg_preview`'s own lesson, which is why `§` and `->` are positional here.
 _PREVIEW_ARGS = ("path", "section", "query", "loser", "survivor", "new_path", "title", "new_title",
+                 "passage", "sources",
                  "offset", "dry_run", "carry", "acknowledge_shrink")
 
 #: Arguments reported as a SIZE and never as text. `content` is a whole page and
@@ -688,6 +730,14 @@ def call_tool(client: Client, name: str, args: dict) -> str:
                         # how you delete a page you meant to preview.
                         dry_run=True if args.get("dry_run") is None
                         else bool(args.get("dry_run")))
+        return json.dumps(r, indent=1, default=str)
+    if name == "cite_sources":
+        r = client.post("/api/mcp/cite", path=args.get("path", ""),
+                        sources=args.get("sources") or [])
+        return json.dumps(r, indent=1, default=str)
+    if name == "which_source":
+        r = client.get("/api/mcp/which-source", path=args.get("path", ""),
+                       passage=args.get("passage", ""))
         return json.dumps(r, indent=1, default=str)
     if name == "create_page":
         r = client.post("/api/mcp/curate/create",

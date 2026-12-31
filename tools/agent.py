@@ -4,6 +4,7 @@
 import collections
 import contextlib
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -1636,6 +1637,18 @@ def _atomic_write(p: Path, content: str) -> None:
             p.resolve().relative_to(WIKI_DIR.resolve())
         except ValueError:
             return  # not a wiki page — title map is unaffected either way
+        # Which source introduced each new sentence, recorded here rather than in
+        # _snapshot_version because that one is handed the content being DESTROYED and this
+        # needs the content being written. Ingest writes only: a relink, a heal or a hand
+        # edit introduces no new claim from any source, and attributing reworded text to
+        # whoever last touched the page would be a confident lie.
+        if get_write_reason() == "ingest":
+            try:
+                _rel = _ctx()._current_source_page or ""
+            except Exception:
+                _rel = ""
+            if _rel.startswith("sources/"):
+                _record_provenance(p, content, Path(_rel).stem)
         if not _existed:
             _title_map_cache = None  # a new page always needs to enter the map
             return
@@ -2532,19 +2545,42 @@ def immutable_page_reason(p: "Path") -> "str | None":
     return None
 
 
-def _section_guard(path: str):
-    """Shared validation for the section tools. Returns (Path, error_string_or_None)."""
+def _section_guard(path: str, for_write: bool = True):
+    """Shared validation for the section tools. Returns (Path, error_string_or_None).
+
+    **`for_write` exists because this guard served a READ and refused it as a write.**
+    Reported from a curation client: reading one section of a `wiki/sources/` page came
+    back *"refused — wiki/sources/ pages are immutable… Put the information on the relevant
+    entity or concept page instead"*, which answers a question nobody asked — nothing was
+    being written. `read_file` on the same page returns it in full, so one page was both
+    readable and unreadable depending on which tool asked, and the workaround was to read
+    from the top with an offset: more rounds, for the same bytes.
+
+    This is the "one rule holding at the wrong door" shape that the Edit-button fix
+    recorded, arriving inverted — there a write rule was MISSING from a door, here it is
+    present on a door that is not a write. Immutability governs writes; a snapshot of what
+    a source said is exactly the thing a curation pass needs to READ, and
+    `which_source`'s third route is reading those very `## Claims`.
+
+    The default is `True`, so the two write callers keep the strict behaviour without being
+    touched, and a section tool added later is strict until it says otherwise — the failure
+    direction that costs a refusal rather than a bad write.
+    """
     p = REPO_ROOT / path
     try:
         p.resolve().relative_to(WIKI_DIR.resolve())
     except ValueError:
-        return p, f"Error: only pages inside wiki/ can be edited. Got: {path}"
+        _verb = "edited" if for_write else "read"
+        return p, f"Error: only pages inside wiki/ can be {_verb}. Got: {path}"
     if not p.exists():
+        if not for_write:
+            return p, f"Error: refused — {path} does not exist.{_elsewhere_hint(p)}"
         return p, (f"Error: refused — {path} does not exist."
                    f"{_elsewhere_hint(p) or ' Use create_file for new pages.'}")
-    _why = immutable_page_reason(p)
-    if _why:
-        return p, f"Error: refused — {_why}"
+    if for_write:
+        _why = immutable_page_reason(p)
+        if _why:
+            return p, f"Error: refused — {_why}"
     return p, None
 
 
@@ -2554,7 +2590,9 @@ def _read_section(args: dict) -> str:
     section = (args.get("section") or "").strip()
     if not path or not section:
         return ('Error: read_section requires "path" and "section".')
-    p, err = _section_guard(path)
+    # for_write=False: a source page is READ-only, not unreadable, and this tool writes
+    # nothing. See _section_guard.
+    p, err = _section_guard(path, for_write=False)
     if err:
         return err
 
@@ -3012,6 +3050,320 @@ def _sentences(text: str) -> "list[str]":
             out[-1] += " " + part
         else:
             out.append(part)
+    return out
+
+
+#: Provenance lives under `wiki/` so it is deployed and backed up with the pages it
+#: describes — but NOT as `.md`, and that is the whole safety argument. `wiki_pages()` is
+#: `root.rglob("*.md")` with one hand-written exclusion for `.history`, and this file
+#: already records what a second such directory costs: a page deleted from the wiki leaves
+#: a `.history/entities/united.md/` DIRECTORY carrying the page's name, and a tool that
+#: forgot to exclude it "found" the deleted page and repaired live links to point inside
+#: the history store. An `.ndjson` store is invisible to every `*.md` walker in the project
+#: by construction, rather than by an exclusion that N tools must each remember.
+_PROVENANCE_DIRNAME = ".provenance"
+
+
+def _provenance_root() -> "Path":
+    """WIKI_DIR/.provenance, resolved at CALL time.
+
+    Never a module constant: `from agent import HISTORY_DIR` binds the VALUE, which is the
+    captured-path trap this file documents — and it decided a 404 once.
+    """
+    return WIKI_DIR / _PROVENANCE_DIRNAME
+
+
+def _provenance_file(p: "Path") -> "Path":
+    rel = p.resolve().relative_to(WIKI_DIR.resolve())
+    return _provenance_root() / (rel.as_posix() + ".ndjson")
+
+
+def _provenance_key(sentence: str) -> str:
+    """A sentence's identity, stable across everything the wiki does to it afterwards.
+
+    Links are flattened and whitespace collapsed (`_norm_prose`'s reason exactly — the page
+    on disk is autolinked and the agent wrote plain text), case is folded, accents are
+    folded, and the remaining non-word characters go. What survives rewording is nothing,
+    and no mechanism could survive that; what has to survive is the autolinker running over
+    the page after the write, which is the common case and would otherwise break every key
+    on the page within the same tool call.
+    """
+    s = _fold_diacritics(_norm_prose(sentence)).lower()
+    s = re.sub(r"[^a-z0-9 ]+", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()[:16] if s else ""
+
+
+def _prose_keys(text: str) -> "set[str]":
+    """Every sentence key in a page's prose, headings and frontmatter removed first.
+
+    **A heading carries no terminal punctuation, so the splitter glues it onto the first
+    sentence of its section**: `_sentences` on a real page yields
+    `'# Acme\n\n## Overview\n\nAn older fact.'` as ONE sentence. That is consistent
+    between writer and reader while both split the whole page, which is why the record
+    looked correct — and it breaks the moment a caller asks about a passage on its own,
+    which is the entire interface. It also makes a first-in-section key depend on the
+    heading above it, so renaming a section would orphan it.
+    """
+    body = re.sub(r"^---\n.*?\n---\n", "", text, count=1, flags=re.DOTALL)
+    body = re.sub(r"^#{1,6}[ \t].*$", "", body, flags=re.MULTILINE)
+    return {k for k in (_provenance_key(s) for s in _sentences(body)) if k}
+
+
+def _record_provenance(p: "Path", new_text: str, source: str) -> None:
+    """Record which source introduced each new sentence on this page. Never raises.
+
+    **"Blame from the beginning of time, moving forward."** The revision stamps already
+    name the source of every ingest write, and blame over them is exact — but
+    `_HISTORY_KEEP` is 50 revisions per page, so on the pages that need it most the
+    revisions that introduced a fact are long gone. This store is the same information
+    with the bytes thrown away: a 16-hex key per sentence and the source that first wrote
+    it, appended, never pruned. It is tiny next to the revision copies it outlives.
+
+    **A page first seen by this store is BASELINED, not attributed**, and that is the one
+    thing it must get right. Recording "every sentence I have not seen before came from the
+    source I am ingesting now" would, on its first run over a 500,000-character page,
+    falsely attribute four thousand sentences to one article. So the first encounter writes
+    every existing key with no source at all, which is the honest claim — this text predates
+    the record — and only sentences appearing after that are attributed.
+
+    Append-only NDJSON, because the failure that matters is a partial write: a torn append
+    costs one unparseable line that the reader skips, where a rewritten JSON object would
+    cost the page's whole history. Ownership goes through `_mkdir_inheriting` for the reason
+    everything under `wiki/` does — a level created by root inside a tree the server has to
+    keep writing fails silently later.
+    """
+    try:
+        if not source:
+            return
+        f = _provenance_file(p)
+        known, fresh = _read_provenance(p), not f.exists()
+        lines = []
+        for k in sorted(_prose_keys(new_text)):
+            if k in known:
+                continue
+            known[k] = ""
+            # The baseline carries no source: this text predates the record.
+            lines.append(json.dumps({"k": k, "s": "" if fresh else source},
+                                    separators=(",", ":")))
+        if not lines:
+            return
+        _mkdir_inheriting(f.parent)
+        with f.open("a", encoding="utf-8", errors="replace") as fh:
+            fh.write("\n".join(lines) + "\n")
+    except Exception as e:                       # never fail a write to record it
+        log.debug("provenance: %s: %s", p, e)
+
+
+def _read_provenance(p: "Path") -> dict:
+    """{sentence key: source slug} for one page. A key with an empty value is baseline —
+    present before the record began, origin genuinely unknown rather than unrecorded."""
+    out: dict = {}
+    try:
+        f = _provenance_file(p)
+        if not f.exists():
+            return out
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue                          # a torn append costs one line
+            k = d.get("k")
+            # First writer wins: a sentence deleted and reintroduced by a later source was
+            # still first said by the earlier one, and the earlier claim is the true one.
+            if k and k not in out:
+                out[k] = d.get("s") or ""
+    except OSError as e:
+        log.debug("provenance: read %s: %s", p, e)
+    return out
+
+
+def cite_sources(path: str, sources: "list[str]") -> dict:
+    """Add source pages to a page's `sources:` frontmatter, without rewriting the page.
+
+    Asked for while citing facts moved onto a topic page: *"adding three sources to the
+    midterms page means sending all 13,000 characters again."* And on a big page it is
+    worse than wasteful — a whole-page write of `donald-trump.md` times out, because
+    `_autolink` runs over 500,000 characters against 20,000 titles.
+
+    **This does not autolink, and that is the point rather than an omission.** The body is
+    not touched: only the frontmatter list and the `## Sources` block rendered from it,
+    which carries its own links already. So the cost is one read and one write regardless
+    of page size — which is also the answer to "every edit to this page looks like a
+    failure" for this particular edit.
+
+    **Additive only.** `_merge_sources_field` exists because the LLM must never be able to
+    shrink this list, and that reasoning does not change for a curation client: a source is
+    evidence that something was folded in, and removing one rewrites what the page claims
+    to rest on. Un-citing is a page edit, deliberately.
+
+    **A source must EXIST to be cited.** The whole purpose of asking which source a passage
+    came from is to avoid guessing one into frontmatter, so a slug naming no page is
+    refused rather than written — a dead citation is worse than a missing one, because it
+    reads as provenance.
+    """
+    out = {"path": path, "added": [], "already": [], "refused": []}
+    p = REPO_ROOT / path
+    if not p.is_file():
+        out["error"] = f"no page at {path}"
+        return out
+    why = immutable_page_reason(p)
+    if why:
+        out["error"] = why
+        return out
+
+    content = p.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^sources:\s*\[([^\]]*)\]", content, re.MULTILINE)
+    existing: "list[str]" = []
+    if m and m.group(1).strip():
+        for s in m.group(1).split(","):
+            s = s.strip().strip('"').strip("'")
+            if s and s not in existing:
+                existing.append(s)
+
+    for raw in sources or []:
+        rel = (raw or "").strip().lstrip("/")
+        if rel.startswith("wiki/"):
+            rel = rel[5:]
+        if not rel.endswith(".md"):
+            rel += ".md"
+        if not rel.startswith("sources/"):
+            rel = f"sources/{PurePosixPath(rel).name}"
+        if not (WIKI_DIR / rel).is_file():
+            out["refused"].append({"source": rel, "why": "no such source page"})
+            continue
+        if rel in existing:
+            out["already"].append(rel)
+            continue
+        existing.append(rel)
+        out["added"].append(rel)
+
+    if not out["added"]:
+        return out
+    merged = ", ".join(f'"{s}"' for s in existing)
+    new = _set_fm_field(content, "sources", f"sources: [{merged}]")
+    new = _inject_sources_section(new, p)
+    with write_reason("cite"):
+        _atomic_write(p, new)
+    out["sources"] = existing
+    out["revert"] = f"/wiki/{p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()}/history"
+    return out
+
+
+def which_source(path: str, passage: str) -> dict:
+    """Which source a passage on a page came from — three routes, best evidence first.
+
+    Asked for by a curation client moving text between pages: *"for a few facts I moved, I
+    couldn't tell which of the Trump page's 731 sources they came from… I'd rather tell you
+    than guess which ones they are."* Guessing is the one thing that must not happen —
+    `sources:` frontmatter is what a later reader trusts — so every answer here carries how
+    it was reached, and "unknown" is a real answer.
+
+    1. **The provenance record** (`_read_provenance`): exact, permanent, and the reason it
+       exists. Answers nothing about text written before the record began, which it says
+       rather than guessing.
+    2. **Revision blame**: also exact, and bounded by `_HISTORY_KEEP` to the last 50 writes.
+       The off-by-one is the trap and is verified rather than reasoned about — revision
+       `R_i` holds the content from BEFORE the write at `T_i`, so the write that INTRODUCED
+       a passage is stamped on the revision immediately **below** the first one whose
+       content contains it. Taking the stamp off the matching revision itself names the
+       NEXT source along, which would be wrong on every row.
+    3. **The source pages' own claims**: a suggestion, not a finding, and labelled so. Each
+       `wiki/sources/` page holds the claims drawn from one article, so a distinctive phrase
+       usually sits in the page that reported it — but the wording there is the ingesting
+       model's paraphrase, so a match is evidence and not proof. This is the only route
+       that works at any age, because source pages are immutable and never pruned.
+
+    **Blame the page the text was written ON, not the page it was moved to.** A passage
+    carried to another page by a curation write was created there by `mcp-rewrite`, which
+    names no source; its provenance is on the original.
+    """
+    out = {"path": path, "passage": passage[:200], "source": "", "how": "", "candidates": []}
+    p = REPO_ROOT / path
+    if not p.is_file():
+        out["how"] = "no such page"
+        return out
+    key = _provenance_key(passage)
+
+    rec = _read_provenance(p).get(key)
+    if rec:
+        out["source"] = f"wiki/sources/{rec}.md"
+        out["how"] = "provenance record (exact)"
+        return out
+    baselined = rec == ""      # present in the record, with no source: predates it
+
+    # Route 2. Oldest first, so "the first revision containing it" is the first hit.
+    try:
+        _d = HISTORY_DIR / p.resolve().relative_to(WIKI_DIR.resolve())
+        revs = sorted(_d.glob("*.md")) if _d.is_dir() else []
+    except (OSError, ValueError):
+        revs = []
+    prev = None
+    for r in revs:
+        try:
+            body = r.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if key in _prose_keys(body):
+            if prev is None:
+                # The passage is already in the OLDEST kept revision, so the write that
+                # introduced it has been pruned. Saying "unknown" is the honest answer;
+                # naming this revision's source would name whoever wrote NEXT.
+                out["how"] = ("introduced before the oldest kept revision — pruned "
+                              f"({len(revs)} kept, _HISTORY_KEEP={_HISTORY_KEEP})")
+                break
+            _ts, _why, _src, _tool = _parse_revision_stem(prev.stem)
+            if _src:
+                out["source"] = f"wiki/sources/{_src}.md"
+                out["how"] = "revision blame (exact)"
+                return out
+            out["how"] = f"introduced by a '{_why or 'unlabelled'}' write, which names no source"
+            break
+        prev = r
+    else:
+        # In the live page but in no revision: introduced by the newest write, whose stamp
+        # is on the newest revision.
+        #
+        # **The presence test is the guard, not a formality.** The first version inferred
+        # this branch from the loop finding nothing, which attributes to the newest source
+        # whenever a match fails for ANY reason — including the heading-splitting bug above.
+        # It answered a baselined sentence with a confident "revision blame (exact)" naming
+        # the wrong article, which is the one outcome this whole function exists to avoid:
+        # a guess wearing the label of a finding. Nothing is attributed now unless the
+        # passage has actually been located in the live page.
+        _live = key in _prose_keys(p.read_text(encoding="utf-8", errors="replace"))
+        if revs and _live:
+            _ts, _why, _src, _tool = _parse_revision_stem(revs[-1].stem)
+            if _src:
+                out["source"] = f"wiki/sources/{_src}.md"
+                out["how"] = "revision blame (exact, newest write)"
+                return out
+
+    if not out["how"]:
+        out["how"] = ("this passage is not on that page — check the wording, and blame the "
+                      "page the text was written ON rather than one it was moved to")
+    if baselined:
+        out["how"] = "predates the provenance record — origin genuinely unrecorded"
+
+    # Route 3, always offered when the exact routes come up empty.
+    words = [w for w in re.findall(r"[\w'\u2019-]+", _norm_prose(passage)) if len(w) > 3]
+    if words:
+        q = " ".join(sorted(words, key=len, reverse=True)[:6]) + " in:sources"
+        try:
+            hits = search_wiki_core(q, WIKI_DIR).get("results", [])[:5]
+        except Exception:
+            hits = []
+        # `rel` is the wiki-relative string every tool here speaks; `path` is an absolute
+        # Path, which is the server's own filesystem layout and not JSON either.
+        out["candidates"] = [{"page": h.get("rel", ""), "score": h.get("score", 0)}
+                             for h in hits]
+        out["search"] = q
+        out["candidates_are"] = ("a SUGGESTION from the source pages' own claims, not a "
+                                 "finding — confirm the phrase is really there before "
+                                 "citing one")
     return out
 
 

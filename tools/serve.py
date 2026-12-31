@@ -195,7 +195,7 @@ from agent import (REPO_ROOT, WIKI_DIR, RAW_DIR, page_display_title, _H1_RE,
                    # inside a try/except that swallowed it. Binding the value is safe for
                    # these three — a compiled regex and two constant tables, none of them
                    # a path the test harness rebinds.
-                   ensure_h1, _SLUG_RE, _RENAME_DIR_TYPE,
+                   ensure_h1, _SLUG_RE, _RENAME_DIR_TYPE, which_source, cite_sources,
                    rename_page as agent_rename_page,
                    merge_page as agent_merge_page)
 
@@ -3608,6 +3608,54 @@ def _curate_auth():
     # A missing curate key is 501 NOT_CONFIGURED, which is the honest answer — but if the
     # presented key IS the curate key's, the 403 above is final and must not be softened.
     return ok, err
+
+
+@app.route("/api/mcp/cite", methods=["POST"])
+def api_mcp_cite():
+    """Add sources to a page's frontmatter without rewriting the page. Write tier.
+
+    One page, revertable from its own history, so it sits with `write_page` rather than in
+    the curate tier. It does NOT autolink — the body is untouched — which is what keeps it
+    fast on a page whose whole-page write times out.
+    """
+    ok, err = _api_auth("mcp_key")
+    if not ok:
+        return err
+    data = request.get_json(silent=True) or {}
+    rel, perr = _mcp_path(data.get("path", ""))
+    if perr:
+        return perr, 400
+    srcs = data.get("sources")
+    if isinstance(srcs, str):
+        srcs = [srcs]
+    if not isinstance(srcs, list) or not srcs:
+        return {"error": "sources must be a non-empty list of wiki/sources/... paths",
+                "code": "BAD_SOURCES"}, 400
+    r = cite_sources(rel, srcs)
+    return (r, 400) if r.get("error") else r
+
+
+@app.route("/api/mcp/which-source")
+def api_mcp_which_source():
+    """Which source a passage on a page came from. Read-only, so the base tier.
+
+    Asked for by a curation client moving text between pages: *"for a few facts I moved, I
+    couldn't tell which of the Trump page's 731 sources they came from… I'd rather tell you
+    than guess which ones they are."* Guessing is what must not happen, so every answer
+    carries `how` it was reached and "unknown" is a real answer.
+    """
+    ok, err = _api_auth("mcp_key")
+    if not ok:
+        return err
+    path = (request.args.get("path") or "").strip()
+    passage = (request.args.get("passage") or "").strip()
+    rel, perr = _mcp_path(path)
+    if perr:
+        return perr, 400
+    if not passage:
+        return {"error": "passage is required — quote one sentence from the page",
+                "code": "BAD_PASSAGE"}, 400
+    return which_source(rel, passage)
 
 
 @app.route("/api/mcp/duplicates")

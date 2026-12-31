@@ -173,7 +173,10 @@ class ProtocolTest(_Base):
 
 
 class TierTest(_Base):
+    # cite_sources and which_source are read/write-tier: which_source is read-only,
+    # and cite_sources touches one page and is revertable from its own history.
     WRITE_TIER = {"read_page", "search_wiki", "page_report", "replace_passage",
+                  "cite_sources", "which_source",
                   "write_page"}
     # create_page joined the curate tier so an oversized page can be SPLIT: write_page
     # only replaces a page that exists. It is curate rather than write because a
@@ -504,9 +507,9 @@ class LogLineTest(_Base):
 
     def test_tools_list_reports_how_many_it_offered(self):
         """Which is the one number that says whether the tier came out right."""
-        self.assertIn("9 tools", self._line({"jsonrpc": "2.0", "id": 1,
+        self.assertIn("11 tools", self._line({"jsonrpc": "2.0", "id": 1,
                                              "method": "tools/list"}, key=CURATE_KEY))
-        self.assertIn("5 tools", self._line({"jsonrpc": "2.0", "id": 1,
+        self.assertIn("7 tools", self._line({"jsonrpc": "2.0", "id": 1,
                                              "method": "tools/list"}, key=WRITE_KEY))
 
     def test_initialize_carries_the_transport_headers_and_others_do_not(self):
