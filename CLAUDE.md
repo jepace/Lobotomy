@@ -3486,6 +3486,54 @@ not a server fault. The advertised set also changes the moment a key is generate
 revoked, and this tier's own rule is that advertising a tool which then answers 403 is worse
 than not advertising it. The response costs under a millisecond, so caching buys nothing.
 
+**The handshake could not say which code was answering** (`server_version`, `version_stamp`,
+`deployed_version_cached`). Asked *"is there a version mcp call so you can confirm we're all
+speaking the same language?"* — there is, and the honest answer was that it existed and said
+nothing: `serverInfo.version` was the hardcoded string `"1"`.
+
+**The question came out of an hour spent establishing something a handshake should have
+stated in one line.** The log said `tools/list | ok, 11 tools` while two independent clients
+listed the pre-deploy 8, and nothing reachable from inside a client could tell which code it
+was talking to. Diagnosing it took the server log, a schema validation pass over all eleven
+tools, and a comparison of the `instructions` text against the committed source to date one
+client's handshake.
+
+**The version travels on the CLIENT object**, the same duck-type channel as `curate_key` and
+`budget`, because `mcp_server.py` must not import the server — `NoSecondWriterTest` asserts
+every tool's data arrives over HTTP, and reading the jail's `.version` directly is exactly
+the second-reader shape that test forbids. A stdio client on somebody's laptop legitimately
+does not know, so `unknown` is a real answer rather than a failure.
+
+**`deployed_version()` must not sit on a request path.** Its fallback runs `git log` in a
+subprocess with a 5-second timeout; it is memoised in `deployed_version_cached()`, which is
+sound because the answer cannot change while the process lives — deploy.sh rewrites
+`.version` and then the server is restarted. A test counts the computations rather than
+timing them.
+
+**The stamp is in `instructions` because that is the only part of the handshake a model
+reliably SEES.** A client shows `instructions`; it does not generally show `serverInfo`. So
+the prologue's first line names the running version and how many tools this credential is
+offered, and it detects staleness from both directions: an OLD handshake names an old
+version, which settles it against the deployed one in a step; a CURRENT handshake whose
+tools went missing disagrees with its own count, which points at the client. **It cannot
+diagnose its own absence** — a session whose catalogue predates the line lacks the line too —
+so the bootstrap bites exactly once.
+
+**Two tests asserted literal containment and had to be rewritten rather than loosened.**
+`test_the_orientation_tier_matches_the_TOOL_tier_through_the_real_route` and
+`test_the_curate_text_is_additive` both did `assertIn(write_instructions, curate_instructions)`,
+which held while the curate prologue was the write one with text appended. The stamp is
+deliberately **per tier** (7 tools against 11), so the two now differ in their first line
+while the property those tests exist for is untouched. They compare the shared prose now —
+**the letter changed; the intent did not**, the same resolution this file records for
+`test_the_scan_does_not_grow_with_the_number_of_items`.
+
+**`test_mutation_anchors` earned its keep a second time in one session**, catching both
+`mcpinstr` anchors in 50ms: one was anchored on the `serverInfo` line this change rewrote,
+and the other on `instructions_for`'s body. Twice in two commits is the rate at which an
+anchor rots when the code around it is being edited — which is the argument for checking it
+on every ordinary run rather than at the end of a mutation sweep nobody finishes.
+
 **`test_mutation_anchors` earned its keep again, in milliseconds.** Adding this block gave
 `"instructions": instructions_for(client),` a second occurrence, which made an existing
 mutation **ambiguous** — `mutate.py` refuses that, so the guard would have gone unverified

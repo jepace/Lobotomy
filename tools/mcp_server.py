@@ -668,11 +668,54 @@ confirm it, then shrink the source.
 """
 
 
+def server_version(client) -> str:
+    """Which code is answering, for the handshake's `serverInfo.version`.
+
+    That field was hardcoded `"1"` for months, so the protocol's own identity slot said
+    nothing. Asked *"is there a version mcp call so you can confirm we're all speaking the
+    same language?"* — there is, and the honest answer was that it existed and was useless.
+
+    The value travels on the CLIENT object, the same duck-type channel as `curate_key` and
+    `budget`, because this module must not import the server: `NoSecondWriterTest` asserts
+    that every tool's data arrives over HTTP, and reading the jail's `.version` directly
+    would be exactly the second-reader shape that test exists to forbid. A stdio client
+    launched on somebody's laptop legitimately does not know, so "unknown" is a real answer
+    rather than a failure.
+    """
+    return str(getattr(client, "server_version", "") or "unknown")
+
+
+def version_stamp(client) -> str:
+    """One line naming the running code and how many tools this credential is offered.
+
+    **This is the only part of the handshake a model reliably SEES.** A client shows
+    `instructions`; it does not generally show `serverInfo`. A whole session went into
+    establishing what the server was advertising — the log said 11 tools while two separate
+    clients listed the pre-deploy 8 — and nothing reachable from inside a client could
+    answer it, because a catalogue is fixed when the connection is established.
+
+    It detects staleness from both directions, which is what makes it worth the bytes:
+
+    - The handshake is OLD → this names an old version, and comparing it with the deployed
+      one settles it in a step instead of an hour.
+    - The handshake is CURRENT but tools went missing → the count disagrees with what the
+      client can actually see, which points at the client rather than the server.
+
+    It cannot diagnose its own absence: a session whose catalogue predates this line will
+    not have the line either, so the bootstrap only ever bites once.
+    """
+    return (f"This server is running version {server_version(client)}, and is offering "
+            f"your credential {len(tools_for(client))} tools. If the tools you can see "
+            f"disagree with that count, your client's catalogue is stale rather than the "
+            f"server being wrong — a catalogue is fixed when the connection is "
+            f"established, so reconnecting is what refreshes it.\n")
+
+
 def instructions_for(client) -> str:
     """Orientation for this client's tier. Mirrors `tools_for` and for the same reason."""
     if getattr(client, "curate_key", ""):
-        return INSTRUCTIONS + "\n" + CURATE_INSTRUCTIONS
-    return INSTRUCTIONS
+        return version_stamp(client) + "\n" + INSTRUCTIONS + "\n" + CURATE_INSTRUCTIONS
+    return version_stamp(client) + "\n" + INSTRUCTIONS
 
 
 def tools_for(client) -> list:
@@ -811,7 +854,7 @@ def handle_message(client, msg: dict):
         return _ok({
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lobotomy", "version": "1"},
+            "serverInfo": {"name": "lobotomy", "version": server_version(client)},
             # The protocol's own slot for server documentation, and the only one a
             # connector reads before its first tool call. See `INSTRUCTIONS`.
             "instructions": instructions_for(client),
@@ -841,7 +884,7 @@ def handle_message(client, msg: dict):
             "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
             "capabilities": {"tools": {}},
             "_meta": {"io.modelcontextprotocol/serverInfo":
-                      {"name": "lobotomy", "version": "1"}},
+                      {"name": "lobotomy", "version": server_version(client)}},
             "instructions": instructions_for(client),
             # Caching hints are MANDATORY on a `resultType: "complete"` result.
             #

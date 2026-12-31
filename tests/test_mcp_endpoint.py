@@ -231,7 +231,19 @@ class TierTest(_Base):
         write, curate = self._instructions(WRITE_KEY), self._instructions(CURATE_KEY)
         self.assertNotIn("merge_pages", write)
         self.assertIn("merge_pages", curate)
-        self.assertIn(write.strip(), curate)
+        # The curate tier gets everything the write tier gets, plus the curation block.
+        #
+        # This used to be `assertIn(write.strip(), curate)` — a literal containment that
+        # held while the curate prologue was the write one with text appended. The version
+        # stamp is deliberately PER TIER (it names how many tools this credential is
+        # offered, 7 against 11), so the two now differ in their first line and containment
+        # is false while the property it stood for is intact. **The letter changed; the
+        # intent did not** — so the shared prose is what is compared, which is what the
+        # assertion was always reaching for.
+        self.assertIn(mcp_server.INSTRUCTIONS.strip(), write)
+        self.assertIn(mcp_server.INSTRUCTIONS.strip(), curate)
+        self.assertIn(mcp_server.CURATE_INSTRUCTIONS.strip(), curate)
+        self.assertNotIn(mcp_server.CURATE_INSTRUCTIONS.strip(), write)
 
     def test_tools_list_matches_the_stdio_servers_own_answer(self):
         """Two transports, one catalogue. A divergence here is the drift this exists to
@@ -657,3 +669,72 @@ class ServerDiscoverTest(_Base):
         st, body = self.rpc({"jsonrpc": "2.0", "id": 3, "method": "server/invented"},
                             key=CURATE_KEY)
         self.assertEqual(body["error"]["code"], -32601)
+
+
+class VersionHandshakeTest(_Base):
+    """The handshake names the code that is answering.
+
+    `serverInfo.version` was hardcoded "1" for months, so the protocol's own identity slot
+    said nothing. Asked *"is there a version mcp call so you can confirm we're all speaking
+    the same language?"* after a session spent establishing that the server advertised 11
+    tools while two separate clients listed the pre-deploy 8 — a question nothing reachable
+    from inside a client could answer.
+    """
+
+    def test_initialize_reports_the_deployed_version(self):
+        st, body = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                             "params": {"protocolVersion": "2025-06-18"}}, key=CURATE_KEY)
+        self.assertEqual(st, 200, body)
+        got = body["result"]["serverInfo"]["version"]
+        self.assertNotEqual(got, "1", "serverInfo.version is still the hardcoded placeholder")
+        self.assertEqual(got, self.serve.deployed_version_cached())
+
+    def test_discover_reports_it_too(self):
+        """Both doors, always — a client using one era must not learn less than the other."""
+        st, body = self.rpc({"jsonrpc": "2.0", "id": 2, "method": "server/discover"},
+                            key=CURATE_KEY)
+        meta = body["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]
+        self.assertEqual(meta["version"], self.serve.deployed_version_cached())
+
+    def test_the_instructions_carry_the_version_and_the_tool_count(self):
+        """**The only part of the handshake a model reliably sees.** A client shows
+        `instructions`; it does not generally show `serverInfo`. This is what turns the
+        stale-catalogue question from an hour into one step."""
+        st, body = self.rpc({"jsonrpc": "2.0", "id": 3, "method": "initialize",
+                             "params": {}}, key=CURATE_KEY)
+        instr = body["result"]["instructions"]
+        self.assertIn(self.serve.deployed_version_cached(), instr)
+        self.assertIn("11 tools", instr)
+
+    def test_the_count_in_the_stamp_matches_what_is_advertised(self):
+        """Two numbers from one handshake that disagreed would be worse than neither."""
+        for key, n in ((CURATE_KEY, 11), (WRITE_KEY, 7)):
+            with self.subTest(key=key):
+                _, init = self.rpc({"jsonrpc": "2.0", "id": 4, "method": "initialize",
+                                    "params": {}}, key=key)
+                _, lst = self.rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/list"}, key=key)
+                self.assertEqual(len(lst["result"]["tools"]), n)
+                self.assertIn(f"{n} tools", init["result"]["instructions"])
+
+    def test_a_client_that_does_not_know_says_unknown(self):
+        """A stdio client launched on somebody's laptop legitimately cannot know which code
+        the server is running, so "unknown" is a real answer and not a crash."""
+        class Bare:
+            curate_key = ""
+        self.assertEqual(mcp_server.server_version(Bare()), "unknown")
+        self.assertIn("unknown", mcp_server.version_stamp(Bare()))
+
+    def test_the_version_is_not_recomputed_per_request(self):
+        """`deployed_version()` shells out to `git log` with a 5s timeout when there is no
+        .version file, so it must never sit on a request path."""
+        calls = []
+        real = self.serve.deployed_version
+        self.serve._DEPLOYED_VERSION = None
+        self.serve.deployed_version = lambda: (calls.append(1), real())[1]
+        try:
+            for i in range(4):
+                self.rpc({"jsonrpc": "2.0", "id": i, "method": "initialize",
+                          "params": {}}, key=CURATE_KEY)
+            self.assertEqual(len(calls), 1, f"computed {len(calls)} times, want once")
+        finally:
+            self.serve.deployed_version = real

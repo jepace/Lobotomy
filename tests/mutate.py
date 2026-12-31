@@ -354,13 +354,24 @@ MUTATIONS = [
     # Anchored on the preceding line, because `server/discover` carries the same
     # `instructions` field and the bare line now matches twice — mutate.py refuses an
     # ambiguous anchor, and test_mutation_anchors caught it in milliseconds.
+    # Anchored on the preceding line, because `server/discover` carries the same
+    # `instructions` field and the bare line matches twice — mutate.py refuses an
+    # ambiguous anchor, and test_mutation_anchors caught that in milliseconds.
     ("mcpinstr: initialize carries the orientation block",
-     '            "serverInfo": {"name": "lobotomy", "version": "1"},\n'
+     '            "serverInfo": {"name": "lobotomy", "version": server_version(client)},\n'
      '            # The protocol\'s own slot for server documentation, and the only one a\n'
      '            # connector reads before its first tool call. See `INSTRUCTIONS`.\n'
      '            "instructions": instructions_for(client),',
-     '            "serverInfo": {"name": "lobotomy", "version": "1"},\n'
+     '            "serverInfo": {"name": "lobotomy", "version": server_version(client)},\n'
      '            "instructions": "",',
+     "tools/mcp_server.py"),
+    ("mcpversion: the handshake names the code that is running",
+     '    return str(getattr(client, "server_version", "") or "unknown")',
+     '    return "1"',
+     "tools/mcp_server.py"),
+    ("mcpversion: the stamp names how many tools this credential gets",
+     'f"your credential {len(tools_for(client))} tools.',
+     'f"your credential many tools.',
      "tools/mcp_server.py"),
     ("mcpdiscover: discover reports the versions we actually serve",
      '            "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),',
@@ -371,8 +382,8 @@ MUTATIONS = [
      '            "cacheScope": "public",',
      "tools/mcp_server.py"),
     ("mcpinstr: the orientation is scoped to the client's tier",
-     '    if getattr(client, "curate_key", ""):\n        return INSTRUCTIONS + "\\n" + CURATE_INSTRUCTIONS',
-     '    if True:\n        return INSTRUCTIONS + "\\n" + CURATE_INSTRUCTIONS',
+     '    if getattr(client, "curate_key", ""):\n        return version_stamp(client) + "\\n" + INSTRUCTIONS + "\\n" + CURATE_INSTRUCTIONS',
+     '    if True:\n        return version_stamp(client) + "\\n" + INSTRUCTIONS + "\\n" + CURATE_INSTRUCTIONS',
      "tools/mcp_server.py"),
     ("mcpremote: the curation key satisfies the write tier",
      '_KEY_SUPERSETS = {"mcp_key": ("mcp_key", "curate_key")}',

@@ -75,9 +75,17 @@ class TheTierTest(unittest.TestCase):
 
     def test_the_curate_text_is_additive(self):
         """Not a different document — a client losing the base rules by gaining privilege
-        is the shape of bug this tiering invites."""
-        self.assertIn(_init(_Write())["instructions"].strip(),
-                      _init(_Curate())["instructions"])
+        is the shape of bug this tiering invites.
+
+        Compared on the shared PROSE rather than by literal containment of the whole
+        string: the version stamp is per tier (it names how many tools this credential is
+        offered), so the two prologues differ in their first line while the property this
+        test exists for — the curate client keeps every base rule — is untouched.
+        """
+        write, curate = (_init(_Write())["instructions"],
+                         _init(_Curate())["instructions"])
+        self.assertIn(mcp_server.INSTRUCTIONS.strip(), write)
+        self.assertIn(mcp_server.INSTRUCTIONS.strip(), curate)
 
     def test_it_reports_the_defaults_of_the_destructive_call(self):
         """merge_pages is the only destructive operation here and the only route that

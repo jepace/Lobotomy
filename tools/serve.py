@@ -4037,6 +4037,10 @@ class _McpLoopbackClient:
         #: always answers 501 costs the model a call and names no move it can make.
         self.curate_key = curate_key
         self.budget = budget or mcp_server_default_budget()
+        #: What `serverInfo.version` reports. It travels on the client object rather than
+        #: being read by `mcp_server.py`, because that module must not import the server —
+        #: the same duck-type channel `curate_key` and `budget` already use.
+        self.server_version = deployed_version_cached()
 
     def _key_for(self, route: str) -> str:
         if "/curate/" in route and self.curate_key:
@@ -5729,6 +5733,21 @@ def _migrate_raw_subdirs() -> None:
             log.info("Migration: removed empty raw/%s/", subdir_name)
         except OSError:
             log.warning("Migration: raw/%s/ not empty after migration, leaving it", subdir_name)
+
+
+#: Memoised `deployed_version()`. It is read at startup for the log, and now on every MCP
+#: handshake for `serverInfo.version` — and its fallback runs `git log` in a subprocess with
+#: a 5-second timeout, which must never sit on a request path. The answer cannot change
+#: while the process lives: deploy.sh rewrites `.version` and then the server is restarted.
+_DEPLOYED_VERSION: "str | None" = None
+
+
+def deployed_version_cached() -> str:
+    """`deployed_version()`, computed once per process. Use this from a request handler."""
+    global _DEPLOYED_VERSION
+    if _DEPLOYED_VERSION is None:
+        _DEPLOYED_VERSION = deployed_version()
+    return _DEPLOYED_VERSION
 
 
 def deployed_version() -> str:
