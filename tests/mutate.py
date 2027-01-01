@@ -707,6 +707,14 @@ MUTATIONS = [
     ("lookup rows: a table header is not a name",
      '                if _norm_heading(cells[0]) in ("name", "entity", "concept", "names",',
      '                if False and _norm_heading(cells[0]) in ("name", "entity", "concept", "names",'),
+    ("lookup lists: the lowercase ratio is per SECTION, not pooled",
+     "        for _sec, _secrows in lookup_list_sections(body):\n"
+     "            _alpha = [r for r in _secrows if any(c.isalpha() for c in r)]",
+     "        for _sec, _secrows in [('all', lookup_list_rows(body))]:\n"
+     "            _alpha = [r for r in _secrows if any(c.isalpha() for c in r)]"),
+    ("lookup lists: each list is read as its own group",
+     "        if rows:\n            out.append((_norm_heading(m.group(1).lstrip(\"#\").strip()), rows))",
+     "        if rows:\n            out.append((\"all\", rows))"),
     ("lookup lists: which heading is the list is _norm_heading's question",
      '        if _norm_heading(m.group(1).lstrip("#").strip()) not in _LOOKUP_LIST_SECTIONS:',
      '        if m.group(1).lstrip("#").strip() not in ("Entities", "Concepts"):'),
@@ -714,8 +722,9 @@ MUTATIONS = [
      r'_LOOKUP_SECTION_SPLIT_RE = r"^(#{1,6}[ \t]*\S.*?)[ \t]*$(.*?)(?=^#{1,6}[ \t]*\S|\Z)"',
      r'_LOOKUP_SECTION_SPLIT_RE = r"^(#{1,6}[ \t]*\S.*?)[ \t]*$(.*?)(?=^#{1,6}[ \t]|\Z)"'),
     ("lookup rows: the lowercase check and done() share one reader",
-     '        _rows = lookup_list_rows(body)',
-     '        _rows = [l.strip("-*+ ") for l in body.splitlines() if l.strip().startswith(("-", "*", "+"))]'),
+     '        for _sec, _secrows in lookup_list_sections(body):',
+     '        for _sec, _secrows in [("all", [l.strip("-*+ ") for l in body.splitlines()'
+     ' if l.strip().startswith(("-", "*", "+"))])]:'),
     ("diacritics: an accent is folded, not dropped",
      '    if s.isascii():\n        return s',
      '    return s\n    if s.isascii():\n        return s'),
@@ -951,8 +960,10 @@ MUTATIONS = [
     ("source list: a lowercased entity list is refused",
      # Each row becomes a page title in Step 5, and a source page cannot be edited
      # afterwards, so the form is permanent.
-     '        if len(_alpha) >= 2 and len(_lower) * 2 > len(_alpha):',
-     '        if False:'),
+     # Inverted now (the check `continue`s past a clean list), so "never refuse" is
+     # `if True` rather than `if False`.
+     '            if not (len(_alpha) >= 2 and len(_lower) * 2 > len(_alpha)):',
+     '            if True:'),
     ("autolink: a prose bullet is not a lookup row",
      # "## Claims" is full sentences in bullet form; always-link there repeats a
      # title in every claim, which is what once-per-section exists to stop.

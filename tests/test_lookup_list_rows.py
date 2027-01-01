@@ -38,6 +38,17 @@ not see. `HeadingShapeTest` is that half, and `TwoReadersAgreeTest` pins the pro
 underneath it — whatever heading `sort_lookup_lists` treats as a lookup list, this reader
 must treat as one too, because the alternative is the state this bug was twice.
 
+**And the heading was NOT what the reported page had — it was `## Concepts`, canonical.**
+The real cause is in `PooledRatioTest`: the majority test pooled the two lists, and on
+`los-angeles-times-2026-california-housing.md` the `## Entities` list held 22 properly
+capitalised names while `## Concepts` held 7, every one lowercase. **7 of 29 is not a
+majority**, so nothing fired and the page is immutable. That is structural rather than
+unlucky — an Entities list is people and organisations, capitalised by nature, while a
+Concepts list is common nouns, which is exactly what the model lowercases — so the
+capitalised list OUTVOTES the lowercased one nearly every time, and the check was
+near-incapable of firing on the commonest case. The ratio is per section now, and the
+refusal names which list.
+
 The other half is not crying wolf, which is what `NotCryingWolfTest` is for: a properly
 capitalised list in any shape must go straight through, an introductory sentence above the
 bullets must not be counted as a row, and "bell hooks" must still be allowed to be
@@ -147,11 +158,23 @@ class OneReaderTest(unittest.TestCase):
     `done()` will demand pages for. Three independent patterns is how the write path could
     be satisfied by a list the completeness check could not see."""
 
-    def test_the_sites_share_the_function(self):
+    def test_there_is_one_parser(self):
+        """Two entry points — `lookup_list_rows` flat, `lookup_list_sections` grouped — but
+        only ONE thing that parses these sections. The pattern is named once and used once;
+        a second use is a second reader, which is the bug this module exists for, twice."""
         src = Path(agent.__file__).read_text(encoding="utf-8")
-        # Only the sorter may still carry its own row pattern, and its docstring says so.
-        self.assertEqual(src.count("lookup_list_rows("), 3,
-                         "a reader of these lists is not going through the shared one")
+        self.assertEqual(src.count("_LOOKUP_SECTION_SPLIT_RE"), 2,
+                         "the lookup-list pattern is read in more than one place")
+
+    def test_the_flat_view_does_not_parse_for_itself(self):
+        """Only the sorter may still carry its own row pattern, and its docstring says so."""
+        import inspect
+        self.assertIn("lookup_list_sections(", inspect.getsource(agent.lookup_list_rows))
+
+    def test_every_reader_uses_one_of_the_two_views(self):
+        src = Path(agent.__file__).read_text(encoding="utf-8")
+        self.assertEqual(src.count("lookup_list_rows(") + src.count("lookup_list_sections("),
+                         5, "a reader of these lists is not going through a shared view")
 
     def test_listed_names_sees_a_numbered_list(self):
         with TempWiki() as w:
@@ -377,11 +400,11 @@ class TwoReadersAgreeTest(unittest.TestCase):
     def test_the_section_names_are_not_spelled_twice(self):
         """One list, asked by one function. A second spelling is how the two drifted."""
         import inspect
-        src = inspect.getsource(agent.lookup_list_rows)
+        src = inspect.getsource(agent.lookup_list_sections)
         self.assertIn("_LOOKUP_LIST_SECTIONS", src)
         for literal in ('"Entities"', '"Concepts"', "'Entities'", "'Concepts'"):
             self.assertNotIn(literal, src,
-                             f"{literal} is spelled inside lookup_list_rows; the section "
+                             f"{literal} is spelled inside lookup_list_sections; the "
                              f"names belong to _LOOKUP_LIST_SECTIONS alone")
 
 
@@ -397,6 +420,94 @@ class StatedGapTest(unittest.TestCase):
             with self.subTest(heading=h):
                 self.assertEqual(
                     agent.lookup_list_rows(HEAD + h + "\n\n" + bullets(LOWER)), [])
+
+
+class PooledRatioTest(unittest.TestCase):
+    """The real cause of the second report: the two lists voted together.
+
+    `wiki/sources/los-angeles-times-2026-california-housing.md` — 22 capitalised entities,
+    7 lowercase concepts, no refusal. The fixture is that page's own lists.
+    """
+
+    ENTITIES = ["Align Real Estate", "Ben Metcalf", "Betsy Nash", "Daniel Lurie",
+                "Darel Chapman", "Erin Roach", "Francesca Maglione", "Gavin Newsom",
+                "Greer Stone", "Igor Yusufov", "Jennifer Wise", "Josh Sisco",
+                "Marina Community Assn", "Meta Platforms Inc", "N17 Development",
+                "Oisin Heneghan", "Rob Bonta", "Sam Liccardo", "Scott Bessent",
+                "Scott Wiener", "Trammell Crow", "Vitaly Yusufov"]
+    CONCEPTS = ["abundance movement", "affordable housing", "artificial intelligence",
+                "builder's remedy", "housing crisis", "real estate development",
+                "zoning laws"]
+
+    def _body(self, entities=None, concepts=None):
+        return (HEAD + "## Entities\n\n" + bullets(entities or self.ENTITIES)
+                + "\n## Concepts\n\n" + bullets(concepts or self.CONCEPTS)
+                + "\n## Context\nSome context.\n")
+
+    def _create(self, body):
+        with TempWiki():
+            agent.init_session(inbox_path="raw/x.md")
+            return agent.TOOL_FNS["create_file"]({
+                "path": "wiki/sources/los-angeles-times-2026-california-housing.md",
+                "title": "California Is Forcing Wealthy Enclaves To Make Room For Housing",
+                "type": "source", "body": body,
+            })
+
+    def test_the_fixture_is_not_a_majority_when_pooled(self):
+        """Without this the test could pass on a fixture that the OLD code would also have
+        refused, proving nothing about the reported page."""
+        rows = agent.lookup_list_rows(self._body())
+        alpha = [r for r in rows if any(c.isalpha() for c in r)]
+        lower = [r for r in alpha if r == r.lower()]
+        self.assertFalse(len(lower) * 2 > len(alpha),
+                         "fixture IS a pooled majority, so it does not reproduce the bug")
+
+    def test_a_lowercase_concepts_list_is_refused_despite_capitalised_entities(self):
+        out = self._create(self._body())
+        self.assertTrue(out.startswith("Error"), out)
+        self.assertIn("lowercase", out)
+
+    def test_the_refusal_names_which_list(self):
+        """'the ## Entities / ## Concepts lists' left the model to work out which one it
+        had got wrong, on a page where one of them was correct."""
+        out = self._create(self._body())
+        self.assertIn("## Concepts", out)
+        self.assertNotIn("## Entities", out)
+
+    def test_a_lowercase_entities_list_is_refused_despite_capitalised_concepts(self):
+        """The mirror, so the fix is not keyed on one section's name."""
+        out = self._create(self._body(entities=[e.lower() for e in self.ENTITIES],
+                                      concepts=[c.title() for c in self.CONCEPTS]))
+        self.assertTrue(out.startswith("Error"), out)
+        self.assertIn("## Entities", out)
+
+    def test_both_lists_wrong_are_both_named(self):
+        """Principle 3: a refusal names every problem, not the first one found."""
+        out = self._create(self._body(entities=[e.lower() for e in self.ENTITIES]))
+        self.assertIn("## Entities", out)
+        self.assertIn("## Concepts", out)
+
+    def test_both_lists_right_is_accepted(self):
+        out = self._create(self._body(concepts=[c.title() for c in self.CONCEPTS]))
+        self.assertFalse(out.startswith("Error"), out)
+
+    def test_the_flat_view_still_flattens_the_grouped_one(self):
+        """_listed_names wants every name and does not care which list it came from, so
+        the two views must not drift."""
+        body = self._body()
+        self.assertEqual(
+            agent.lookup_list_rows(body),
+            [r for _, rows in agent.lookup_list_sections(body) for r in rows])
+
+    def test_the_sections_come_back_named_and_in_page_order(self):
+        secs = agent.lookup_list_sections(self._body())
+        self.assertEqual([name for name, _ in secs], ["entities", "concepts"])
+
+    def test_an_empty_list_is_not_a_section(self):
+        """A heading with no rows would otherwise be a named group of nothing, which the
+        ratio would have to special-case."""
+        body = HEAD + "## Entities\n\n## Concepts\n\n" + bullets(PROPER)
+        self.assertEqual([n for n, _ in agent.lookup_list_sections(body)], ["concepts"])
 
 
 if __name__ == "__main__":

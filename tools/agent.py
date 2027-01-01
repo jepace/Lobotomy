@@ -5278,7 +5278,18 @@ _LOOKUP_SECTION_SPLIT_RE = r"^(#{1,6}[ \t]*\S.*?)[ \t]*$(.*?)(?=^#{1,6}[ \t]*\S|
 
 
 def lookup_list_rows(text: str) -> "list[str]":
-    """Every row of a source page's `## Entities` / `## Concepts`, whatever shape it is in.
+    """Every row of a source page's lookup lists, flattened. `lookup_list_sections` grouped.
+
+    The flat view is what `_listed_names` wants — it dedupes names across both lists and
+    does not care which one a name came from. A caller reasoning about the SHAPE of a list
+    wants the grouped one; see that function for why.
+    """
+    return [r for _, rows in lookup_list_sections(text) for r in rows]
+
+
+def lookup_list_sections(text: str) -> "list[tuple[str, list[str]]]":
+    """Each of a source page's `## Entities` / `## Concepts` lists and its rows, in page
+    order, whatever shape the model wrote them in.
 
     **Reported as *"the concept list generated at ingest is lower case again"*, and the
     guard was there — it just could not see the list.** Three places read these two
@@ -5307,7 +5318,7 @@ def lookup_list_rows(text: str) -> "list[str]":
     not-crying-wolf constraint every check here is built around. The length cap is the same
     discriminator `_is_lookup_row` uses: a name is short, a sentence is not.
     """
-    rows: "list[str]" = []
+    out: "list[tuple[str, list[str]]]" = []
     # **The rows were unified and the SECTION match was not, which is how this came back.**
     # The pattern interpolated the literal name with no IGNORECASE and no tolerance for
     # trailing punctuation or emphasis, so `## concepts`, `## Concepts:` and
@@ -5350,12 +5361,15 @@ def lookup_list_rows(text: str) -> "list[str]":
                 continue
             if len(s) <= 80 and not re.match(r"^#{1,6}\s", s):
                 bare.append(s)
+        rows: "list[str]" = []
         for raw in (marked or bare):
             name = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", raw)      # already autolinked
             name = re.sub(r"\*\*(.+?)\*\*", r"\1", name).strip().rstrip(".")
             if name:
                 rows.append(name)
-    return rows
+        if rows:
+            out.append((_norm_heading(m.group(1).lstrip("#").strip()), rows))
+    return out
 
 
 def _listed_names(ctx) -> list:
@@ -9430,13 +9444,24 @@ def _create_file(args: dict) -> str:
         # The same reader `_listed_names` uses, so the rows this refuses over are exactly
         # the rows done() will demand pages for. Bullet-only patterns in both meant a
         # numbered list, a table or bare lines were checked by neither.
-        _rows = lookup_list_rows(body)
-        _alpha = [r for r in _rows if any(c.isalpha() for c in r)]
-        _lower = [r for r in _alpha if r == r.lower()]
-        if len(_alpha) >= 2 and len(_lower) * 2 > len(_alpha):
+        #
+        # **Per SECTION, because pooling the two made the check near-incapable of firing
+        # on the commonest case.** Reported on a live page whose ## Entities held 22
+        # properly-capitalised names and whose ## Concepts held 7, every one of them
+        # lowercase: 7 of 29 is not a majority, so nothing fired, and the page is immutable.
+        # That is structural rather than unlucky — an Entities list is people and
+        # organisations, which are capitalised by nature, while a Concepts list is common
+        # nouns, which is exactly what the model lowercases. So the capitalised list
+        # OUTVOTES the lowercased one nearly every time, and "the concepts list is lower
+        # case" is the report that shape produces.
+        for _sec, _secrows in lookup_list_sections(body):
+            _alpha = [r for r in _secrows if any(c.isalpha() for c in r)]
+            _lower = [r for r in _alpha if r == r.lower()]
+            if not (len(_alpha) >= 2 and len(_lower) * 2 > len(_alpha)):
+                continue
             _problems.append(
-                f"{len(_lower)} of {len(_alpha)} names in the ## Entities / ## Concepts "
-                f"lists are all lowercase: {', '.join(repr(n) for n in _lower[:4])}"
+                f"{len(_lower)} of {len(_alpha)} names in the ## {_sec.title()} "
+                f"list are all lowercase: {', '.join(repr(n) for n in _lower[:4])}"
                 f"{'…' if len(_lower) > 4 else ''}. Each row becomes a page title in "
                 f"Step 5, and this page cannot be edited afterwards, so the form has to be "
                 f"right now. Write each name as a human would read it aloud — "

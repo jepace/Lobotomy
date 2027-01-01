@@ -2838,6 +2838,35 @@ The terminator had to follow the opener: with `[ \t]` required after the hashes 
 are read as names. **Widening what counts as a row widens what can be falsely refused**, so
 that one is pinned.
 
+**And the heading was NOT what the reported page had, which is the better half of this
+entry** (`lookup_list_sections`). Asked for the page —
+`sources/los-angeles-times-2026-california-housing.md` — and its heading is `## Concepts`,
+canonical. The real cause is that **the majority test pooled the two lists.** Counted on
+that page's own rows:
+
+    ## Entities    0 of 22 lowercase    would not fire alone
+    ## Concepts    7 of  7 lowercase    WOULD fire alone
+    pooled         7 of 29              not a majority, so nothing fired
+
+**That is structural rather than unlucky, and it is why this is the commonest case rather
+than a corner:** an Entities list is people and organisations, which are capitalised by
+nature, while a Concepts list is common nouns, which is exactly what the model lowercases.
+So the capitalised list **outvotes** the lowercased one nearly every time, and the check was
+near-incapable of firing on the shape the report names. Both reports said *"the concepts
+list"*, and the pooling is why.
+
+The ratio is per section now and the refusal names which list — it said *"the ## Entities /
+## Concepts lists"*, leaving the model to work out which one it had got wrong on a page
+where one of them was correct. `lookup_list_rows` is the flat view of
+`lookup_list_sections`, because `_listed_names` dedupes across both lists and does not care
+which one a name came from, while anything reasoning about a list's SHAPE does; one parser,
+two views, and a test pins the pattern being read in exactly one place.
+
+**The fixture is that page's own 29 rows, and the test that matters asserts the fixture is
+not a pooled majority** — without it the module could pass on a fixture the old code would
+also have refused, proving nothing about the reported page. *A fixture that cannot reach
+the code it names proves nothing*, for the sixth time in this file.
+
 **Stated gap, left out of BOTH readers together:** `## Key Concepts`,
 `## Entities and Concepts` and `## Concepts Covered` are still not the list. Widening to
 them is a separate judgement with its own crying-wolf risk and `LOBOTOMY.md` asks for the
