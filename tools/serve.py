@@ -198,7 +198,7 @@ from agent import (
                    # these three — a compiled regex and two constant tables, none of them
                    # a path the test harness rebinds.
                    ensure_h1, _SLUG_RE, _RENAME_DIR_TYPE, which_source, cite_sources,
-                   clear_utility_tag, _TODO_TAG,
+                   set_utility_tag, _TODO_TAG,
                    set_page_fields, SETTABLE_PAGE_FIELDS,
                    rename_page as agent_rename_page,
                    merge_page as agent_merge_page)
@@ -3644,9 +3644,9 @@ def api_mcp_cite():
     return (r, 400) if r.get("error") else r
 
 
-@app.route("/api/mcp/clear-tag", methods=["POST"])
-def api_mcp_clear_tag():
-    """Drop a utility tag from a page's frontmatter. Touches ONE page and is revertable
+@app.route("/api/mcp/tag", methods=["POST"])
+def api_mcp_tag():
+    """Set or drop a utility tag on a page's frontmatter. Touches ONE page and is revertable
     from that page's own history, so the WRITE tier by this file's own test — the same
     place `cite_sources` sits, and for the same reason.
 
@@ -3664,7 +3664,14 @@ def api_mcp_clear_tag():
     tag = data.get("tag") or _TODO_TAG
     if not isinstance(tag, str):
         return {"error": "tag must be a string", "code": "BAD_TAG"}, 400
-    r = clear_utility_tag(rel, tag)
+    # A real boolean, never truthiness: `on: "false"` is a string and means the opposite of
+    # what whoever sent it intended, and the direction decides whether a tag is added or
+    # removed. Absent means clear, which is what this route did before it could set.
+    on = data.get("on", False)
+    if not isinstance(on, bool):
+        return {"error": "on must be true (set the tag) or false (clear it)",
+                "code": "BAD_ON"}, 400
+    r = set_utility_tag(rel, tag, on=on)
     return (r, 400) if r.get("error") else r
 
 

@@ -455,23 +455,27 @@ TOOLS = TOOLS + [
         },
     },
     {
-        "name": "clear_utility_tag",
+        "name": "set_utility_tag",
         "description": (
-            "Remove a utility tag (one beginning '_', such as _todo) from a page's tags: "
-            "frontmatter WITHOUT re-emitting the page — one read and one write whatever "
-            "the page's size. This is how a page a merge marked '_todo' is signed off once "
-            "its summary has been rewritten: on a large page a whole-page write is the "
-            "thing that times out, so the tag used to be unclearable on exactly the pages "
-            "a carried merge lands on. Subject tags are not clearable here — one says what "
-            "the page is about, so removing it is a page edit. REFUSED while the "
-            "'**TODO — merged from …**' marker is still in the body, because the tag is how "
-            "the page is found: remove that line with replace_passage first."),
+            "Add or remove a utility tag (one beginning '_', such as _todo) in a page's "
+            "tags: frontmatter WITHOUT re-emitting the page — one read and one write "
+            "whatever the page's size, so it works on a page too big to rewrite. Pass "
+            "on=false (the default) to clear, on=true to set. Clearing is how a page a "
+            "merge marked '_todo' is signed off once its summary has been rewritten; "
+            "setting is how you mark a page to come back to. Subject tags cannot be "
+            "changed here — one says what the page is about, so editing it is a page edit. "
+            "Clearing is REFUSED while the '**TODO — merged from …**' marker is still in "
+            "the body, because the tag is how the page is found: remove that line with "
+            "replace_passage first. Setting has no such refusal — adding a tag cannot make "
+            "a page unlistable."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "wiki-relative page path"},
                 "tag": {"type": "string",
-                        "description": "the utility tag to remove; defaults to _todo"},
+                        "description": "the utility tag; defaults to _todo"},
+                "on": {"type": "boolean",
+                       "description": "true to set the tag, false (default) to clear it"},
             },
             "required": ["path"],
         },
@@ -896,9 +900,9 @@ def call_tool(client: Client, name: str, args: dict) -> str:
         r = client.post("/api/mcp/cite", path=args.get("path", ""),
                         sources=args.get("sources") or [])
         return json.dumps(r, indent=1, default=str)
-    if name == "clear_utility_tag":
-        r = client.post("/api/mcp/clear-tag", path=args.get("path", ""),
-                        tag=args.get("tag", ""))
+    if name == "set_utility_tag":
+        r = client.post("/api/mcp/tag", path=args.get("path", ""),
+                        tag=args.get("tag", ""), on=bool(args.get("on", False)))
         return json.dumps(r, indent=1, default=str)
     if name == "which_source":
         r = client.get("/api/mcp/which-source", path=args.get("path", ""),

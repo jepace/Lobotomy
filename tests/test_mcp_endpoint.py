@@ -176,7 +176,7 @@ class TierTest(_Base):
     # cite_sources and which_source are read/write-tier: which_source is read-only,
     # and cite_sources touches one page and is revertable from its own history.
     WRITE_TIER = {"read_page", "search_wiki", "page_report", "replace_passage",
-                  "cite_sources", "clear_utility_tag", "which_source",
+                  "cite_sources", "set_utility_tag", "which_source",
                   "write_page"}
     # create_page joined the curate tier so an oversized page can be SPLIT: write_page
     # only replaces a page that exists. It is curate rather than write because a

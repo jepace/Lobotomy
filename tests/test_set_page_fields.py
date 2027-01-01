@@ -1,6 +1,6 @@
 """`aliases`, `no_autolink` and `deprecated` — the three fields that had no exit.
 
-Found by asking which other frontmatter fields share `clear_utility_tag`'s shape. Swept
+Found by asking which other frontmatter fields share `set_utility_tag`'s shape. Swept
 all twelve: `title` has `rename_page`, `type` is healed from the directory, `tags` has the
 utility-tag clear and a page edit for subject tags, `sources` has `cite_sources`,
 `created`/`updated`/`url`/`raw_source` are system-managed, `todo` was fixed with the tag.

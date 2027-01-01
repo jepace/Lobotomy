@@ -6010,8 +6010,8 @@ def is_utility_tag(tag: str) -> bool:
     return norm_tag(tag).startswith(_UTILITY_TAG_PREFIX)
 
 
-def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
-    """Remove a utility tag from a page's frontmatter, without rewriting the page.
+def set_utility_tag(path: str, tag: str = _TODO_TAG, on: bool = False) -> dict:
+    """Add or remove a utility tag in a page's frontmatter, without rewriting the page.
 
     **`merge_page --carry` declares a temporary state and nothing could undeclare it at the
     sizes where it most applies.** Reported by a curation client finishing a cleanup: *"6
@@ -6036,7 +6036,16 @@ def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
     utility tag is machinery: `_UTILITY_TAG_PREFIX` already namespaces it, it is already
     hidden from `orientation_message`'s vocabulary, and it was set by a TOOL rather than
     written by a judgement. Clearing it is that tool's exit. The namespace pays off again —
-    the next utility tag is clearable the day it is named, with no code.
+    the next utility tag is settable and clearable the day it is named, with no code.
+
+    **Both directions, because clearing alone was an asymmetry with no argument behind it.**
+    This shipped able only to remove: a client could sign a worklist off and not open one,
+    so marking a page to come back to meant a whole-page rewrite — the very cost the clear
+    half exists to avoid. The guards differ by direction rather than the tool being two
+    tools: the body-marker refusal applies to CLEARING only (dropping the tag is what makes
+    a damaged page unlistable; adding one cannot), and the paired `todo:` field is dropped
+    on a clear and never written on a set, because its value is a message `--carry` composed
+    and this tool cannot invent one.
 
     **Clearing the tag while the body marker is still there is REFUSED**, because the tag is
     how these pages are found. Drop it with the `**TODO — merged from …**` line still in the
@@ -6045,12 +6054,12 @@ def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
     names `replace_passage`, which is the call that works (principle 4), and it is what
     `_CARRY_TODO_RE` was compiled for.
     """
-    out = {"path": path, "tag": norm_tag(tag), "cleared": False}
+    out = {"path": path, "tag": norm_tag(tag), "on": bool(on), "changed": False}
     if not is_utility_tag(tag):
         out["error"] = (
             f"{norm_tag(tag)!r} is not a utility tag. Only tags beginning "
-            f"{_UTILITY_TAG_PREFIX!r} are machinery a tool set and a tool may clear; a "
-            f"subject tag says what the page is about, so removing one is a page edit — "
+            f"{_UTILITY_TAG_PREFIX!r} are machinery a tool may set and clear; a "
+            f"subject tag says what the page is about, so changing one is a page edit — "
             f"use write_page.")
         return out
 
@@ -6067,8 +6076,21 @@ def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
     m = re.search(r"^tags:.*$", content, re.MULTILINE)
     tags = parse_tags_line(m.group(0)) if m else []
     out["tags"] = tags
-    if out["tag"] not in tags:
-        out["why"] = f"the page does not carry {out['tag']!r}"
+    _has = out["tag"] in tags
+    if _has == bool(on):
+        out["why"] = (f"the page already carries {out['tag']!r}" if _has
+                      else f"the page does not carry {out['tag']!r}")
+        return out
+
+    if on:
+        # Appended rather than sorted in: `tags:` order is the page's own and a utility tag
+        # is not subject matter, so it belongs at the end rather than among the topics.
+        new = _set_fm_field(content, "tags", render_tags_line(tags + [out["tag"]]))
+        with write_reason("tag"):
+            _atomic_write(p, new)
+        out["changed"] = True
+        out["tags"] = tags + [out["tag"]]
+        out["revert"] = f"/wiki/{p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()}/history"
         return out
 
     marker = _CARRY_TODO_RE.search(content)
@@ -6112,7 +6134,7 @@ def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
 
     with write_reason("tag"):
         _atomic_write(p, new)
-    out["cleared"] = True
+    out["changed"] = True
     out["tags"] = remaining
     out["revert"] = f"/wiki/{p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()}/history"
     return out
@@ -6129,7 +6151,7 @@ def set_page_fields(path: str, *, add_aliases=None, remove_aliases=None,
                     no_autolink=None, deprecated=None) -> dict:
     """Edit a page's `aliases:`, `no_autolink:` or `deprecated:` without rewriting it.
 
-    `clear_utility_tag`'s shape and `cite_sources`' argument: the body is never touched,
+    `set_utility_tag`'s shape and `cite_sources`' argument: the body is never touched,
     only the named frontmatter lines, so the cost is one read and one write whatever the
     page's size and **nothing is re-linked by this call**. A whole-page rewrite of a
     500,000-character page spends ninety seconds in `_autolink` against 22,000 titles,

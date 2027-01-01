@@ -2406,7 +2406,7 @@ somebody's worklist — and the schema needs that line precisely because the tag
 from the vocabulary, so the only way the model meets one is on a page it is already editing.
 
 **A `--carry` merge declared a temporary state that could not be undeclared**
-(`clear_utility_tag`, `/api/mcp/clear-tag`). Reported by a curation client that had
+(`set_utility_tag`, `/api/mcp/tag`). Reported by a curation client that had
 finished the work and could not record it: *"6 pages still carry the _todo tag even though
 their text is clean: Tariffs (51k), Midterm Elections (61k), Trade War (40k), Data Centers
 (36k)… On the other 16, I cleared the tag by rewriting the whole page. These six are too
@@ -2431,7 +2431,31 @@ to `write_page`, the same argument that makes `cite_sources` additive. A utility
 machinery: `_UTILITY_TAG_PREFIX` already namespaces it, it is already hidden from
 `orientation_message`'s vocabulary, and **it was set by a TOOL rather than written by a
 judgement**, so clearing it is that tool's exit. The namespace pays off a second time — the
-next utility tag is clearable the day it is named, with no code.
+next utility tag is settable and clearable the day it is named, with no code.
+
+**It shipped able only to CLEAR, and that was an asymmetry with no argument behind it.**
+Asked — *"clear_tag seems like a very specific tool, when I would think a general tool
+(change_metadata type thing) would be more flexible?"* — and the general tool is
+`set_page_fields`, which arrived hours later; the answer to the question as asked was that
+a generic setter would be general in name only, since most frontmatter fields must not be
+client-set at all (`title` is `rename_page`'s job, `type` is healed from the directory, the
+rest are system-managed) and the guard is most of each tool: `cite_sources` refuses a slug
+naming no source page, this refuses the body marker, `set_page_fields` refuses a colliding
+alias. A tool that dispatched to all three would be the same code behind a description that
+could no longer say what refuses what — and that description is the only documentation a
+connector gets before its first call.
+
+**What the question was right about is narrower and was real: a client could sign a
+worklist off and not open one.** Marking a page to come back to meant the whole-page
+rewrite this tool exists to avoid, on exactly the pages where that is impossible. So it
+takes a direction, and **the two guards are direction-specific rather than the tool being
+two tools**: the marker refusal belongs to clearing, because dropping the tag while the
+damage is visible is what makes a page unlistable and *adding* one cannot; and the paired
+`todo:` field is dropped on a clear and never written on a set, since its value is a message
+`--carry` composed and this tool cannot invent one. The boolean is checked with
+`isinstance` rather than truthiness, because `"false"` is a string, is truthy, and would do
+the opposite of what whoever sent it asked for — on the one argument that decides which way
+the write goes.
 
 **Clearing the tag while the body marker is still there is REFUSED, and that is the guard
 worth keeping.** The tag is how these pages are FOUND: drop it with the
@@ -2463,7 +2487,7 @@ Measured against every frontmatter field — `title`, `type`, `tags`, `created`,
 `sources`, `url`, `raw_source`, `aliases`, `no_autolink`, `deprecated`, `todo` — asking
 which can be changed without a whole-page rewrite:
 
-    tags        utility tags: clear_utility_tag      subject tags: page edit, by design
+    tags        utility tags: set_utility_tag       subject tags: page edit, by design
     sources     cite_sources (additive)              un-citing: page edit, by design
     title       rename_page (curate)                 ok
     type        healed from the directory            ok

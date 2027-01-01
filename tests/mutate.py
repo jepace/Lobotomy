@@ -707,12 +707,12 @@ MUTATIONS = [
     ("lookup rows: a table header is not a name",
      '                if _norm_heading(cells[0]) in ("name", "entity", "concept", "names",',
      '                if False and _norm_heading(cells[0]) in ("name", "entity", "concept", "names",'),
-    ("clear-tag: the todo: FIELD goes with the tag, not just the tag",
+    ("tag: the todo: FIELD goes with the tag, not just the tag",
      '                new = _drop_fm_field(new, "todo")',
      '                pass'),
-    ("clear-tag: a hand-written todo: is kept, not deleted",
+    ("tag: a hand-written todo: is kept, not deleted",
      "            if fm_scalar(_m.group(1)) == _CARRY_TODO_FM:", "            if True:"),
-    ("clear-tag: dropping a field is scoped to the frontmatter block",
+    ("tag: dropping a field is scoped to the frontmatter block",
      '''    m = re.match(r"^---\\s*\\n(.*?\\n)(---\\s*\\n)", content, re.DOTALL)
     if not m:
         return content
@@ -721,11 +721,11 @@ MUTATIONS = [
     return content[:m.start(1)] + fm + content[m.end(1):]''',
      '''    return re.sub(r"^" + re.escape(field) + r":.*\\n", "", content,
                   count=1, flags=re.MULTILINE)'''),
-    ("clear-tag: only a UTILITY tag may be cleared by a tool",
+    ("tag: only a UTILITY tag may be cleared by a tool",
      "    if not is_utility_tag(tag):", "    if False:"),
-    ("clear-tag: the tag may not outlive the body marker",
+    ("tag: the tag may not outlive the body marker",
      "    marker = _CARRY_TODO_RE.search(content)", "    marker = None"),
-    ("clear-tag: an immutable page is refused",
+    ("tag: an immutable page is refused",
      '''    why = immutable_page_reason(p)
     if why:
         out["error"] = why
@@ -735,10 +735,22 @@ MUTATIONS = [
     m = re.search(r"^tags:.*$", content, re.MULTILINE)''',
      '''    content = p.read_text(encoding="utf-8", errors="replace")
     m = re.search(r"^tags:.*$", content, re.MULTILINE)'''),
-    ("clear-tag: the route is reachable from the tool dispatch",
-     '        r = client.post("/api/mcp/clear-tag", path=args.get("path", ""),\n'
-     '                        tag=args.get("tag", ""))',
-     '        r = {"cleared": True}', "tools/mcp_server.py"),
+    ("tag: the route is reachable from the tool dispatch",
+     '        r = client.post("/api/mcp/tag", path=args.get("path", ""),\n'
+     '                        tag=args.get("tag", ""), on=bool(args.get("on", False)))',
+     '        r = {"changed": True}', "tools/mcp_server.py"),
+    ("tag: the dispatch forwards the DIRECTION it was asked for",
+     '                        tag=args.get("tag", ""), on=bool(args.get("on", False)))',
+     '                        tag=args.get("tag", ""), on=False)', "tools/mcp_server.py"),
+    ("tag: setting a tag is not refused by the body marker",
+     '    if on:\n        # Appended rather than sorted in:',
+     '    if on and False:\n        # Appended rather than sorted in:'),
+    ("tag: asking for what the page already says writes nothing",
+     '    _has = out["tag"] in tags\n    if _has == bool(on):',
+     '    _has = out["tag"] in tags\n    if False:'),
+    ("tag: the route takes a real boolean, never truthiness",
+     '    on = data.get("on", False)\n    if not isinstance(on, bool):',
+     '    on = data.get("on", False)\n    if False:', "tools/serve.py"),
     ("lookup lists: the lowercase ratio is per SECTION, not pooled",
      "        for _sec, _secrows in lookup_list_sections(body):\n"
      "            _alpha = [r for r in _secrows if any(c.isalpha() for c in r)]",
