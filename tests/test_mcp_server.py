@@ -1485,7 +1485,7 @@ class CurateToolGatingTest(unittest.TestCase):
                                  "replace_passage", "write_page",
                                  "cite_sources", "clear_utility_tag", "which_source",
                                  "find_duplicate_pages", "merge_pages", "rename_page",
-                             "create_page"})
+                                 "create_page", "set_page_fields"})
 
     def test_the_key_is_picked_from_the_ROUTE_not_the_call_site(self):
         """So a curation route added later cannot be accidentally authenticated with the

@@ -181,7 +181,11 @@ class TierTest(_Base):
     # create_page joined the curate tier so an oversized page can be SPLIT: write_page
     # only replaces a page that exists. It is curate rather than write because a
     # create is the one write here that page history cannot undo.
-    CURATE_ONLY = {"find_duplicate_pages", "merge_pages", "rename_page", "create_page"}
+    # set_page_fields is curate by the same test: each write is revertable from the
+    # page's own history, but none of them is confined to that page — an alias enters
+    # the title map, so from the next relink every page naming it links HERE.
+    CURATE_ONLY = {"find_duplicate_pages", "merge_pages", "rename_page", "create_page",
+                   "set_page_fields"}
 
     def _tools(self, key):
         st, body = self.rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, key=key)
@@ -519,7 +523,7 @@ class LogLineTest(_Base):
 
     def test_tools_list_reports_how_many_it_offered(self):
         """Which is the one number that says whether the tier came out right."""
-        self.assertIn("12 tools", self._line({"jsonrpc": "2.0", "id": 1,
+        self.assertIn("13 tools", self._line({"jsonrpc": "2.0", "id": 1,
                                              "method": "tools/list"}, key=CURATE_KEY))
         self.assertIn("8 tools", self._line({"jsonrpc": "2.0", "id": 1,
                                              "method": "tools/list"}, key=WRITE_KEY))
@@ -704,11 +708,11 @@ class VersionHandshakeTest(_Base):
                              "params": {}}, key=CURATE_KEY)
         instr = body["result"]["instructions"]
         self.assertIn(self.serve.deployed_version_cached(), instr)
-        self.assertIn("12 tools", instr)
+        self.assertIn("13 tools", instr)
 
     def test_the_count_in_the_stamp_matches_what_is_advertised(self):
         """Two numbers from one handshake that disagreed would be worse than neither."""
-        for key, n in ((CURATE_KEY, 12), (WRITE_KEY, 8)):
+        for key, n in ((CURATE_KEY, 13), (WRITE_KEY, 8)):
             with self.subTest(key=key):
                 _, init = self.rpc({"jsonrpc": "2.0", "id": 4, "method": "initialize",
                                     "params": {}}, key=key)

@@ -1958,6 +1958,57 @@ alias, the page's own slug, a spelled-out initialism, a leading qualifier) — t
 answer `lookup_titles` gives for that name in that session, so the refusal cannot
 contradict the routing the model was handed.
 
+**A dated page and its general one are both correct, and nothing told the model both
+existed** (`_undated_title`, `_dated_note`, `by_undated`). Reported after a curation client
+split one from the other: *"The cleaner just moved a ton of stuff from midterm elections to
+2026 midterm elections. One is the concept, the other is what happened. If I ingest another
+article about 2026 midterm election results and fallout, will it go back to the general
+page? Is this fixable mechanically? I suspect not."*
+
+**Measured before anything was written, and the answer is yes it would, and yes it is —
+partly.** The split itself is sound and stable: `_resolve_page` sends each exact name to its
+own page, and `duplicate_page_groups` does not group the pair, both deliberately, so nothing
+will ever propose merging them back. What was missing is the one reply that stands where the
+decision is made:
+
+    - Midterm Elections → wiki/concepts/midterm-elections.md ... sections: Definition
+    ...
+    This answer is exact and covers aliases — do not call search_wiki to double-check it.
+
+**It never mentions the dated page, and then forbids looking for it.** That closing clause
+is why the omission is worse than silence — an ingest whose entity list says "Midterm
+Elections" puts the 2026 results back on the concept page, and the reply it was working from
+told it there was nothing else to find.
+
+So the hint goes on the ROW, which is where the model picks a destination, and it is a
+**report rather than a refusal**: which of the two a paragraph belongs to is a judgement
+about the material, so there is no move to name and a guard would have no escape hatch
+(principle 4). `append_section`'s duplicate-name note has that shape for that reason. Both
+directions, because both arrive, and on CREATE rows as well as UPDATE ones — a name with no
+page of its own is the likelier case, since the model is about to call `create_file` and a
+dated sibling is the reason not to.
+
+**`_undated_title` is a THIRD key and deliberately not folded into `_norm_title_key`**, for
+`_singular_title_key`'s reason: that key also steers create-vs-update, and declaring
+"2026 Midterm Elections" and "Midterm Elections" the same name is precisely the merge this
+exists to prevent. A year at the FRONT or the BACK is the instance marker; a year in the
+MIDDLE belongs to the name ("Treaty of 1818 Boundary Commission"), and the remainder must
+still carry a letter, or a bare "2026" reduces to the empty key and matches every untitled
+thing. Built in the same pass that builds `by_norm`, because it runs over every title in the
+wiki and the one loop is free.
+
+**The known false shape is stated rather than guarded against:** "Windows 2000" undates to
+"Windows", so a wiki holding both would see a hint. It only ever surfaces when both pages
+exist, it is a note and not a refusal, and inventing a rule to suppress it is how a report
+starts crying wolf about the real ones.
+
+**The stated GAP is what the other half of this change answers.** A VARIANT name —
+"2026 Midterms", "2026 Midterm Election Results" — resolves to no page at all and gets no
+hint, because relating it to the dated page needs stemming that would cry wolf. That is
+what `aliases:` has always been for, and `set_page_fields` is what made it settable; the
+two were built together and `tests/test_set_page_fields.py` pins the pair working, with the
+general page REFUSED the dated name by the collision guard.
+
 Pages can carry an `aliases:` frontmatter list (e.g. `aliases: ["gonzales", "uc davis"]`) for common short names that the autolinker should also match. The LLM is not instructed to set this field — it's a manual human override for when the formal page title differs from how the subject is typically referenced in prose. `no_autolink: true` excludes a page from *linking* but deliberately keeps it in the title map, because hiding it from `lookup_titles` made the agent create duplicate pages.
 
 ### Write-path guards
@@ -2418,17 +2469,53 @@ which can be changed without a whole-page rewrite:
     type        healed from the directory            ok
     created/updated/url/raw_source                   system-managed, no client need
     todo        FIXED HERE                           was: whole-page rewrite only
-    aliases     merge_page folds them IN, additively NO removal anywhere
-    no_autolink nothing writes it at all             NO exit
-    deprecated  nothing writes it at all             NO exit
+    aliases     set_page_fields (curate)             was: merge_page's additive fold only
+    no_autolink set_page_fields (curate)             was: nothing wrote it at all
+    deprecated  set_page_fields (curate)             was: nothing wrote it at all
 
-**The last three are the same ratchet and are stated rather than fixed here.** They matter
-because the remedies this file already documents run through them: a bleeding common-word
-title's honest setting is a disambiguated title **plus `no_autolink: true`**, which
+**The last three were the same ratchet and are fixed now** (`set_page_fields`,
+`SETTABLE_PAGE_FIELDS`, `/api/mcp/curate/fields`). This entry stood as *"stated rather than
+fixed here"* for one commit, and what it stated is why they could not stay that way: the
+remedies this file already documents run **through** them. A bleeding common-word title's
+honest setting is a disambiguated title **plus `no_autolink: true`**, which
 `bleeding_titles.py` reports and cannot apply; and a bad alias produces WRONG links rather
-than missing ones, which is the worse failure — a curation client removed one by hand
-during the live cleanup. On a page past the practical rewrite size the repair each of those
-names is unreachable, which is the same sentence as the `_todo` entry above.
+than missing ones — the worse failure — which a curation client removed by hand during the
+live cleanup. On a page past the practical rewrite size the repair each of those names was
+unreachable, which is the same sentence as the `_todo` entry above.
+
+`cite_sources`' shape, for `cite_sources`' reason: the body is never read or written, only
+the named frontmatter lines, so the cost is one read and one write whatever the page
+weighs and **no link pass runs** — which is what makes it affordable on the 500,000-
+character pages these settings are most needed on.
+
+**CURATE tier, by the write tier's own test.** That tier is "touches ONE page and is
+revertable from that page's history". Each of these writes is revertable; none of them is
+confined to one page. An alias enters `_build_title_map`, so from the next relink every
+page in the wiki that writes that name links **here** — the same wiki-wide reach that makes
+`rename_page` a curation tool. `no_autolink` withdraws a page from linking everywhere at
+once, and `deprecated` retires it from `lookup_titles`, which then refuses both to update it
+and to create a replacement.
+
+**A colliding alias is REFUSED, and that is the guard that matters.** The title map is one
+namespace and `_build_title_map` is sorted, so a name owned by two pages resolves by
+**spelling**: every mention of it would silently link to whichever sorted first. *A missing
+alias costs a link; a colliding one moves links off a page that was right.* Another page's
+aliases count, not only its titles, because that is the namespace the autolinker actually
+resolves. The refusal names both moves — merge them, or write the name out in full —
+because which applies is a judgement about the subjects (principle 4), and the page's own
+title is **skipped rather than refused**, since the exact lookup already finds it and a
+second name only gives the autolinker another way to spend a section's one mention.
+
+**Clearing a flag removes the field rather than writing `false`**, and the last alias takes
+the `aliases:` line with it. Every reader of these treats absent and false alike
+(`_parse_title_fields` among them), so a line saying nothing is drift for `heal_pages` to
+meet later. Idempotent for `normalize_timeline`'s reason: asking for what the page already
+says writes nothing, or the field tools would fill page history with empty revisions.
+
+**What it does NOT do is re-link the wiki**, and the result says so rather than implying it:
+pages written before the change keep the links they have until their next write or a
+whole-wiki relink. Silently doing the relink would put a 42-minute sweep behind a
+one-field call.
 
 **The second half of the request was declined, and the reasoning is already on record**:
 *"merge_pages folding the loser's summary into the survivor's itself, rather than leaving a

@@ -132,9 +132,9 @@ before every `create_file` or `update_file` call.
 | `sources` | list of strings | Paths from `wiki/` to supporting source documents. **System-managed — never supply or modify.** During an ingest you do not need to read these — the page body already synthesizes them. They are the reading list for the Regenerate Workflow (Section 6) only. |
 | `url` | string (quoted) | Original article URL. Source documents only. **System-managed — never supply or modify.** |
 | `raw_source` | string (quoted) | Repo-relative path to the raw inbox file. Source documents only. **System-managed — never supply or modify.** |
-| `aliases` | list of strings | Extra names the autolinker should match and link to this page (e.g. common abbreviations or alternate spellings). Human-set only — do not supply during ingest. Example: `aliases: ["FBI", "bureau"]` |
-| `no_autolink` | boolean | If `true`, this page's title and aliases are excluded from the autolinker — bare occurrences of the title in other pages will not be linked here. Use for concept titles that are also common nouns. Human-set only — do not supply during ingest. |
-| `deprecated` | boolean | If `true`, the page is retired: it leaves the autolinker's title map and `lookup_titles` reports it as RETIRED rather than as a page to update. Human-set only. A true duplicate of another page is merged and deleted instead (`tools/merge_page.py`) — retiring one leaves its path occupied, so nothing can take the name. |
+| `aliases` | list of strings | Extra names the autolinker should match and link to this page (e.g. common abbreviations or alternate spellings). Not set during ingest: a human or a curation client sets it with `set_page_fields`. Example: `aliases: ["FBI", "bureau"]` |
+| `no_autolink` | boolean | If `true`, this page's title and aliases are excluded from the autolinker — bare occurrences of the title in other pages will not be linked here. Use for concept titles that are also common nouns. Not set during ingest: a human or a curation client sets it with `set_page_fields`. |
+| `deprecated` | boolean | If `true`, the page is retired: it leaves the autolinker's title map and `lookup_titles` reports it as RETIRED rather than as a page to update. Not set during ingest: a human or a curation client sets it with `set_page_fields`. A true duplicate of another page is merged and deleted instead (`tools/merge_page.py`) — retiring one leaves its path occupied, so nothing can take the name. |
 
 ### Standard heading structures per document type
 
@@ -368,6 +368,16 @@ is far too large to include. `lookup_titles` exists precisely so you never need 
 So: one `lookup_titles` call after Step 3, then act on the results. EXISTS → `read_file`
 that path and `update_file` it. NO PAGE → `create_file`. Do not re-verify with a search;
 the lookup is authoritative.
+
+**A row marked `ALSO EXISTS, dated` is the one answer you still have to think about.**
+The wiki legitimately holds both a general page and a page for a dated instance of it —
+"Midterm Elections" and "2026 Midterm Elections", "Measles" and "2026 Irkutsk Measles
+Outbreak". These are two subjects, not a duplicate: do not merge them and do not treat one
+as a misspelling of the other. What happened, when, and what followed from it goes on the
+DATED page; what the thing is in general, how it works and why it exists goes on the other
+one. **The name on the source's list is not the answer** — a source writing "midterm
+elections" about the 2026 results is still reporting the 2026 event, and filing it under
+the general page is how that page becomes a pile of news about instances of itself.
 
 **During ingest, `search_wiki` has exactly one legitimate use**: a name so ambiguous the
 lookup could not settle it. Even then, **two searches per term maximum — the server refuses

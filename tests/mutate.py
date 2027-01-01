@@ -1242,8 +1242,42 @@ MUTATIONS = [
     # A section list that arrives in the refusal arrives after the decision. The
     # page's shape has to be where the agent is still choosing what to write.
     ("lookup: names each page's sections",
-     '            found.append(f"  - {n} → wiki/{rel}{note}{_page_shape(rel)}")',
-     '            found.append(f"  - {n} → wiki/{rel}{note}")'),
+     '            found.append(f"  - {n} → wiki/{rel}{note}{_page_shape(rel)}{_dn}")',
+     '            found.append(f"  - {n} → wiki/{rel}{note}{_dn}")'),
+    # A wiki legitimately holds "Midterm Elections" AND "2026 Midterm Elections". Nothing
+    # else relates the two — the resolver routes each exact name to its own page and the
+    # duplicate report does not group them, both on purpose — so this row is the only
+    # place the pair reaches the model, on the call where it picks where to write.
+    ("lookup: a dated sibling of this name is named on the row",
+     '            _dn = _dated_note(n, rel)',
+     '            _dn = ""'),
+    ("lookup: a dated sibling is named on a CREATE row too",
+     '        _dn = _dated_note(n, "")',
+     '        _dn = ""'),
+    # A year in the MIDDLE of a title belongs to the name. Stripping it would relate
+    # "Treaty of 1818 Boundary Commission" to a "Treaty of Boundary Commission" page.
+    ("lookup: a dated sibling needs a letter left after the year",
+     "            if any(c.isalpha() for c in out):",
+     "            if True:"),
+    # aliases / no_autolink / deprecated: the three frontmatter fields that had no
+    # non-rewrite exit, so on a page past the rewrite size the remedies this project
+    # documents for a bleeding title or a bad alias were unreachable.
+    ("fields: an alias already owned by another page is refused",
+     "        clash = [(a, taken[a.lower()]) for a in add if a.lower() in taken]",
+     "        clash = []"),
+    ("fields: an immutable page is refused",
+     '        out["error"] = why\n        return out\n    content = p.read_text(encoding="utf-8", errors="replace")\n    title, aliases',
+     '        pass\n    content = p.read_text(encoding="utf-8", errors="replace")\n    title, aliases'),
+    ("fields: the page's own title is not added as an alias of itself",
+     '        own = {(title or "").lower()}',
+     "        own = set()"),
+    ("fields: clearing a flag removes the field rather than writing false",
+     '            new = _drop_fm_field(new, _field)',
+     '            new = _set_fm_field(new, _field, f"{_field}: false")'),
+    ("fields: the route is reachable from the tool dispatch",
+     '        r = client.post("/api/mcp/curate/fields", path=args.get("path", ""), **_kw)',
+     '        raise ApiError("set_page_fields is not wired up")',
+     "tools/mcp_server.py"),
     # The diagnostic that finds common-word titles. Its value is entirely in not
     # crying wolf — a report that flags every page is one nobody reads.
     ('bleeding: a page does not report its own title',

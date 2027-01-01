@@ -6118,6 +6118,146 @@ def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
     return out
 
 
+#: The frontmatter fields `set_page_fields` may write. Every one of them steers the
+#: AUTOLINKER or the resolver rather than saying anything about the subject, which is what
+#: separates them from `tags:` (content, so a page edit) and from `created:`/`type:`/
+#: `raw_source:` (system-managed, and healed from the tree where they drift).
+SETTABLE_PAGE_FIELDS = ("aliases", "no_autolink", "deprecated")
+
+
+def set_page_fields(path: str, *, add_aliases=None, remove_aliases=None,
+                    no_autolink=None, deprecated=None) -> dict:
+    """Edit a page's `aliases:`, `no_autolink:` or `deprecated:` without rewriting it.
+
+    `clear_utility_tag`'s shape and `cite_sources`' argument: the body is never touched,
+    only the named frontmatter lines, so the cost is one read and one write whatever the
+    page's size and **nothing is re-linked by this call**. A whole-page rewrite of a
+    500,000-character page spends ninety seconds in `_autolink` against 22,000 titles,
+    which is why the pages most in need of one of these settings were the ones that could
+    not have it.
+
+    **These three were the only fields with no exit at all.** Nothing in the server, the
+    MCP tools or `agent.py` ever wrote `no_autolink` or `deprecated`, and `aliases` was
+    only ever folded IN, additively, by `merge_page` — so every remedy this project
+    documents that runs through them was unreachable above the rewrite size:
+    `bleeding_titles.py` reports a common-word title whose honest setting is a
+    disambiguated title **plus `no_autolink: true`** and cannot apply it, and a bad alias
+    produces WRONG links rather than missing ones, which is the worse failure and had to
+    be undone by hand.
+
+    **CURATE tier, by the write tier's own test.** That tier is "touches ONE page and is
+    revertable from that page's history"; each of these writes is revertable, and none of
+    them is confined to one page. An alias enters `_build_title_map`, so from the next
+    relink every page in the wiki that writes that name links HERE — the same wiki-wide
+    reach that makes `rename_page` a curation tool. `no_autolink` withdraws a page from
+    linking everywhere at once, and `deprecated` retires it from `lookup_titles`, which
+    then refuses both to update it and to create a replacement.
+
+    **An alias that collides is REFUSED, and that is the guard that matters.** The title
+    map is one namespace: an alias equal to another page's title or alias points one name
+    at two pages, and since `_build_title_map` is sorted the winner is decided by
+    spelling rather than by intent — so every mention of that name would silently link to
+    whichever sorted first. A missing alias costs a link; a colliding one moves links off
+    a page that was right.
+    """
+    out = {"path": path, "changed": []}
+    p = REPO_ROOT / path
+    if not p.is_file():
+        out["error"] = f"no page at {path}"
+        return out
+    why = immutable_page_reason(p)
+    if why:
+        out["error"] = why
+        return out
+    content = p.read_text(encoding="utf-8", errors="replace")
+    title, aliases, cur_na, cur_dep = _parse_title_fields(content)
+    out["title"] = title
+    out["aliases"] = list(aliases)
+    out["no_autolink"] = cur_na
+    out["deprecated"] = cur_dep
+    new = content
+
+    add = [str(a).strip() for a in (add_aliases or []) if str(a).strip()]
+    drop = [str(a).strip() for a in (remove_aliases or []) if str(a).strip()]
+    if add or drop:
+        have = {a.lower(): a for a in aliases}
+        # The page's own title is not an alias of itself: the exact lookup already finds
+        # it, and writing it here would only widen what `_autolink` unlinks as a repeat.
+        own = {(title or "").lower()}
+        # Every other page's names, to refuse a collision. Built from the title map so
+        # this asks exactly the question `_build_title_map` will ask.
+        try:
+            _rel_self = p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()
+        except ValueError:
+            out["error"] = f"{path} is outside the wiki"
+            return out
+        taken = {}
+        for _t, _r in _build_title_map():
+            if _r != _rel_self:
+                taken.setdefault(_t.lower(), _r)
+        clash = [(a, taken[a.lower()]) for a in add if a.lower() in taken]
+        if clash:
+            out["error"] = (
+                "refused — " + "; ".join(
+                    f"{a!r} is already a title or alias of wiki/{r}" for a, r in clash) +
+                ". The title map is one namespace, so an alias pointing a name at two "
+                "pages makes the winner a matter of spelling: every mention of it would "
+                "link to whichever sorts first, silently. If those pages are the same "
+                "subject, merge_pages them; if they are different, the alias belongs to "
+                "neither and the name needs writing out in full.")
+            return out
+        self_named = [a for a in add if a.lower() in own]
+        if self_named:
+            out["aliases_skipped"] = self_named
+            out["note"] = ("an alias equal to the page's own title was skipped: the exact "
+                           "lookup already finds it, and it would only add a second name "
+                           "for the autolinker to spend a section's one mention on.")
+        kept = [a for a in aliases if a.lower() not in {d.lower() for d in drop}]
+        out["aliases_removed"] = [a for a in aliases if a not in kept]
+        merged = kept + [a for a in add
+                         if a.lower() not in have and a.lower() not in own
+                         and a.lower() not in {x.lower() for x in kept}]
+        if merged != aliases:
+            import json as _json
+            if merged:
+                line = "aliases: " + _json.dumps(merged, ensure_ascii=False)
+                new = (_set_fm_field(new, "aliases", line)
+                       if re.search(r"^aliases:", new, re.MULTILINE) else
+                       re.sub(r"^(title:[^\n]*\n)", r"\1" + line + "\n", new, count=1,
+                              flags=re.MULTILINE))
+            else:
+                # An empty list would sit in the frontmatter saying nothing; the absent
+                # field and `aliases: []` mean the same to every reader of it.
+                new = _drop_fm_field(new, "aliases")
+            out["changed"].append("aliases")
+            out["aliases"] = merged
+
+    for _field, _want, _cur in (("no_autolink", no_autolink, cur_na),
+                                ("deprecated", deprecated, cur_dep)):
+        if _want is None or bool(_want) == _cur:
+            continue
+        if _want:
+            new = _set_fm_field(new, _field, f"{_field}: true")
+        else:
+            # Removed rather than written `false`, for `aliases: []`'s reason: every
+            # reader of these two treats an absent field and a false one alike.
+            new = _drop_fm_field(new, _field)
+        out["changed"].append(_field)
+        out[_field] = bool(_want)
+
+    if not out["changed"]:
+        out["why"] = "nothing to change — the page already says this"
+        return out
+    with write_reason("fields"):
+        _atomic_write(p, new)
+    out["revert"] = f"/wiki/{p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()}/history"
+    if "aliases" in out["changed"] or "no_autolink" in out["changed"]:
+        out["relink"] = ("the title map is rebuilt from this, but pages written BEFORE it "
+                         "keep the links they have until the next write to them or a "
+                         "whole-wiki relink.")
+    return out
+
+
 def _carry_todo_line(loser_rel: str) -> str:
     """The visible marker a carried summary gets.
 
@@ -8168,6 +8308,40 @@ def _singular_title_key(key: str) -> str:
     return " ".join(parts)
 
 
+#: A year at the FRONT or the BACK of a title, with whatever punctuation joins it on.
+#: Not a year in the middle: there it belongs to the name itself.
+_LEADING_YEAR_RE = re.compile(r"^(?:1[89]|20)\d{2}\b[\s\-\u2013\u2014:,]*(.+)$")
+_TRAILING_YEAR_RE = re.compile(r"^(.+?)[\s\-\u2013\u2014:,]*\b(?:1[89]|20)\d{2}$")
+
+
+def _undated_title(title: str) -> str:
+    """The title with a leading or trailing year stripped, or `""` if it carries none.
+
+    **A year at the front or the back of a name is the instance marker**: "2026 Midterm
+    Elections" is one midterm election, "Midterm Elections" is the thing in general. This
+    is the pair `lookup_titles` has to put in front of the model — the wiki legitimately
+    holds both, and nothing in the resolver or the duplicate report relates them, because
+    they are two different subjects and must not be merged.
+
+    A year in the MIDDLE is part of the name ("Treaty of 1818 Boundary Commission") and is
+    left alone. The remainder must still carry a letter, or a bare "2026" would reduce to
+    punctuation and key as the empty string, which matches every untitled thing.
+
+    **It is a third key and deliberately not folded into `_norm_title_key`**, for
+    `_singular_title_key`'s reason: that key also steers create-vs-update, and declaring
+    "2026 Midterm Elections" and "Midterm Elections" the same name is exactly the merge
+    this is written to prevent.
+    """
+    s = (title or "").strip()
+    for rx in (_LEADING_YEAR_RE, _TRAILING_YEAR_RE):
+        m = rx.match(s)
+        if m:
+            out = m.group(1).strip()
+            if any(c.isalpha() for c in out):
+                return out
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # How to reach a page you are about to write to — ONE answer, three callers
 # ---------------------------------------------------------------------------
@@ -8343,10 +8517,48 @@ def _lookup_titles(args: dict) -> str:
     # Index of loosely-normalized titles, for catching a name that already has a page under
     # a different spelling. Exact lookup alone silently produced five pages for one utility.
     by_norm: dict = {}
+    by_undated: dict = {}
     for t, rel in title_map:
         by_norm.setdefault(_norm_title_key(t), []).append((t, rel))
+        # Titles that carry a YEAR, keyed by what they say without it — see `_dated_note`.
+        # One pass, not two: this runs over every title in the wiki, and `_undated_title`
+        # is a regex match against a short string where `_norm_title_key` (paid only for
+        # the few titles that carry a year) is several substitutions.
+        _u = _undated_title(t)
+        if _u:
+            by_undated.setdefault(_norm_title_key(_u), []).append((t, rel))
 
-    found, missing, near, retired, _routed = [], [], False, [], []
+    def _dated_note(n: str, rel: str) -> str:
+        """The wiki's dated or undated sibling of this name, if it holds one.
+
+        A wiki holding both "Midterm Elections" and "2026 Midterm Elections" is CORRECT —
+        one is the subject, the other an instance of it — and nothing else relates the
+        two: `_resolve_page` routes each exact name to its own page and
+        `duplicate_page_groups` does not group them, both deliberately, because merging
+        them would be wrong. So this row is the only place the pair can be put in front of
+        the model, and it is the right place: it is where the model decides where to
+        write, which is the decision the pair bears on.
+
+        **A report, never a refusal**, the shape `append_section`'s duplicate-name note
+        already has: which of the two a paragraph belongs to is a judgement about the
+        material, so there is no move to name and a guard would have no escape hatch.
+
+        Both directions, because both arrive: a source list naming the general subject
+        while the event has its own page, and one naming the event while the general page
+        is where a definition belongs. The row's own page is excluded, or every dated page
+        would report itself.
+        """
+        sibs = [(t, r) for t, r in by_undated.get(_norm_title_key(n), []) if r != rel]
+        _u = _undated_title(n)
+        if _u:
+            sibs += [(t, r) for t, r in by_norm.get(_norm_title_key(_u), [])
+                     if r != rel and (t, r) not in sibs]
+        if not sibs:
+            return ""
+        alts = "; ".join(f'"{t}" at wiki/{r}' for t, r in sibs[:3])
+        return f"\n      ALSO EXISTS, dated: {alts}"
+
+    found, missing, near, dated, retired, _routed = [], [], False, False, [], []
     for n in names:
         rel = _resolve_page(n, by_key)
         if rel and _is_deprecated(rel):
@@ -8362,17 +8574,21 @@ def _lookup_titles(args: dict) -> str:
                 # lookup was wrong about which page this is.
                 note = (" (found by filename or by normalizing the name — the page's "
                         "title: is written differently. Update this page; do not make a second one)")
-            found.append(f"  - {n} → wiki/{rel}{note}{_page_shape(rel)}")
+            _dn = _dated_note(n, rel)
+            dated = dated or bool(_dn)
+            found.append(f"  - {n} → wiki/{rel}{note}{_page_shape(rel)}{_dn}")
             _routed.append(rel)
             continue
+        _dn = _dated_note(n, "")
+        dated = dated or bool(_dn)
         cands = [(t, r) for t, r in by_norm.get(_norm_title_key(n), [])
                  if t.lower() != n.lower()]
         if cands:
             near = True
             alts = "; ".join(f'"{t}" at wiki/{r}' for t, r in cands[:3])
-            missing.append(f"  - {n}  (nothing under this exact name. SIMILAR: {alts})")
+            missing.append(f"  - {n}  (nothing under this exact name. SIMILAR: {alts}){_dn}")
         else:
-            missing.append(f"  - {n}")
+            missing.append(f"  - {n}{_dn}")
 
     # Presented as two labelled worklists rather than one annotated list. Both kinds of
     # answer used to be the same shape — "- Name → EXISTS at ..." beside "- Name → NO
@@ -8420,6 +8636,20 @@ def _lookup_titles(args: dict) -> str:
         lines += retired
     lines += ["", "This answer is exact and covers aliases — do not call search_wiki to "
                   "double-check it."]
+    if dated:
+        lines.append("")
+        lines.append(
+            "ALSO EXISTS, dated means the wiki holds BOTH a general page and a page for a "
+            "dated instance of it — \"Midterm Elections\" and \"2026 Midterm Elections\". "
+            "These are two subjects, not a duplicate: do NOT merge them and do not treat "
+            "one as a misspelling of the other. Decide which your material is about, and "
+            "it is usually the dated one:\n"
+            "  - What happened, when, and what followed from it → the DATED page.\n"
+            "  - What the thing is in general, how it works, why it exists → the general "
+            "page.\n"
+            "The name on the source's list is not the answer: a source writing \"midterm "
+            "elections\" about the 2026 results is still reporting the 2026 event."
+        )
     if near:
         lines.append("")
         lines.append(

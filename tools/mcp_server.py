@@ -604,6 +604,36 @@ CURATE_TOOLS = [
             "required": ["path", "new_path"],
         },
     },
+    {
+        "name": "set_page_fields",
+        "description": (
+            "Set a page's aliases, no_autolink or deprecated flag WITHOUT rewriting the "
+            "page: the body is never touched, so this costs the same on a 500KB page as "
+            "on a small one and runs no link pass. aliases are extra names the autolinker "
+            "should match for this page — use them when prose writes a subject a way the "
+            "title does not ('2026 Midterms' for '2026 Midterm Elections'); an alias "
+            "already belonging to another page is REFUSED, because one name pointing at "
+            "two pages makes the winner a matter of spelling. no_autolink: true withdraws "
+            "the page from linking while keeping it findable, which is the setting for a "
+            "title that is also a common word ('Lost', 'Power') and bleeds onto ordinary "
+            "prose. deprecated: true retires the page. Pass false to either flag to clear "
+            "it. Existing aliases survive: pass remove_aliases to take one off. Pages "
+            "written before the change keep the links they have until their next write or "
+            "a whole-wiki relink."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string",
+                         "description": "wiki-relative, e.g. wiki/entities/lost.md"},
+                "add_aliases": {"type": "array", "items": {"type": "string"},
+                                "description": "names to ADD; existing ones are kept"},
+                "remove_aliases": {"type": "array", "items": {"type": "string"}},
+                "no_autolink": {"type": "boolean"},
+                "deprecated": {"type": "boolean"},
+            },
+            "required": ["path"],
+        },
+    },
 ]
 
 TOOLS = TOOLS + WRITE_TOOLS
@@ -615,7 +645,8 @@ TOOLS = TOOLS + WRITE_TOOLS
 #: `tool_arg_preview`'s own lesson, which is why `§` and `->` are positional here.
 _PREVIEW_ARGS = ("path", "section", "query", "loser", "survivor", "new_path", "title", "new_title",
                  "passage", "sources",
-                 "offset", "match", "limit", "tag", "dry_run", "carry", "acknowledge_shrink")
+                 "offset", "match", "limit", "tag", "add_aliases", "remove_aliases",
+                 "no_autolink", "deprecated", "dry_run", "carry", "acknowledge_shrink")
 
 #: Arguments reported as a SIZE and never as text. `content` is a whole page and
 #: `old_text`/`new_text` are passages — logging them would put the thing being written
@@ -723,6 +754,13 @@ create_page is here too, and it is what makes splitting an oversized page possib
 write_page only ever replaces a page that exists. Moving detail off a page is the repair
 for a section too long for any tool to consolidate — write the destination first and
 confirm it, then shrink the source.
+
+set_page_fields changes aliases, no_autolink and deprecated without rewriting the page, so
+it works at any size. Two settings it exists for: a page whose title is also a common word
+bleeds onto ordinary prose and wants no_autolink; a page prose names a way its title does
+not wants that spelling as an alias, which is also how a dated page ('2026 Midterm
+Elections') catches the variants of its name instead of a third page being created for
+them.
 """
 
 
@@ -876,6 +914,15 @@ def call_tool(client: Client, name: str, args: dict) -> str:
                         path=args.get("path", ""), new_path=args.get("new_path", ""),
                         new_title=args.get("new_title", ""),
                         dry_run=bool(args.get("dry_run")))
+        return json.dumps(r, indent=1, default=str)
+    if name == "set_page_fields":
+        # Built conditionally rather than defaulted: the route distinguishes "leave this
+        # field alone" from "set it false", so passing False for an absent boolean would
+        # clear a flag nobody asked about.
+        _kw = {k: args[k] for k in ("add_aliases", "remove_aliases",
+                                    "no_autolink", "deprecated")
+               if args.get(k) is not None}
+        r = client.post("/api/mcp/curate/fields", path=args.get("path", ""), **_kw)
         return json.dumps(r, indent=1, default=str)
     raise ApiError(f"unknown tool: {name}")
 

@@ -199,6 +199,7 @@ from agent import (
                    # a path the test harness rebinds.
                    ensure_h1, _SLUG_RE, _RENAME_DIR_TYPE, which_source, cite_sources,
                    clear_utility_tag, _TODO_TAG,
+                   set_page_fields, SETTABLE_PAGE_FIELDS,
                    rename_page as agent_rename_page,
                    merge_page as agent_merge_page)
 
@@ -3890,6 +3891,59 @@ def api_mcp_create():
         return {"ok": True, "path": f"wiki/{rel}", "type": page_type,
                 "bytes": len(page), "autolink": linked,
                 "note": "the wiki index is rebuilt by the next ingest or restart"}
+
+
+@app.route("/api/mcp/curate/fields", methods=["POST"])
+def api_mcp_fields():
+    """Set a page's `aliases:`, `no_autolink:` or `deprecated:` without rewriting it.
+
+    `agent.set_page_fields` shared; see that function for why these three and why the
+    curate tier. The short of it: they were the only frontmatter fields with no
+    non-rewrite exit, so on a page past the practical rewrite size the repair this project
+    documents for a bleeding common-word title — a disambiguated title plus
+    `no_autolink: true` — was unreachable, and a bad alias, which produces WRONG links
+    rather than missing ones, could only be undone by hand.
+
+    The body is never read or written, so this costs one read and one write at any page
+    size and runs no autolink pass. A refusal is a 409 with the text the guard wrote,
+    because which guard fired is the thing worth finding.
+    """
+    ok, err = _curate_auth()
+    if not ok:
+        return err
+    data = request.get_json(silent=True) or {}
+    rel, perr = _mcp_path(data.get("path", ""))
+    if perr:
+        return perr, 400
+    kw = {}
+    for _name in ("add_aliases", "remove_aliases"):
+        _v = data.get(_name)
+        if _v is None:
+            continue
+        if isinstance(_v, str):
+            _v = [_v]
+        if not isinstance(_v, list) or any(not isinstance(x, str) for x in _v):
+            return {"error": f"{_name} must be a list of strings",
+                    "code": "BAD_ARGS"}, 400
+        kw[_name] = _v
+    for _name in ("no_autolink", "deprecated"):
+        _v = data.get(_name)
+        if _v is None:
+            continue
+        if not isinstance(_v, bool):
+            return {"error": f"{_name} must be true or false", "code": "BAD_ARGS"}, 400
+        kw[_name] = _v
+    if not kw:
+        return {"error": "nothing asked for — set at least one of "
+                         + ", ".join(SETTABLE_PAGE_FIELDS)
+                         + " (aliases via add_aliases / remove_aliases)",
+                "code": "BAD_ARGS"}, 400
+    init_session()
+    r = set_page_fields(rel, **kw)
+    if r.get("error"):
+        return {"error": r["error"], "code": "REFUSED"}, 409
+    log.info("api_mcp_fields %s: %s", rel, ", ".join(r["changed"]) or "no change")
+    return r
 
 
 @app.route("/api/mcp/curate/rename", methods=["POST"])
