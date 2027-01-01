@@ -2808,6 +2808,44 @@ is capitalised, so counting it would make a wholly lowercase table look half-and
 slip under the majority test. The length cap on a bare line is `_is_lookup_row`'s
 discriminator — a name is short, a sentence is not.
 
+**And it came back, one level up: the ROWS were unified and the SECTION match was not**
+(`_LOOKUP_SECTION_SPLIT_RE`). Reported as *"The concepts list is lower case again, at least
+for one sources page"*. The reader interpolated the literal name into
+`r"^#{1,6}\s*%s\s*$…"` — **no `IGNORECASE`, no tolerance for trailing punctuation or
+emphasis** — so `## concepts`, `## Concepts:` and `## **Concepts**` matched nothing at all,
+while `sort_lookup_lists`, asking `_norm_heading(...) in _LOOKUP_LIST_SECTIONS`, saw every
+one of them. Measured before changing anything:
+
+    ## Concepts        rows=4    sorter sees it
+    ## concepts        rows=0    sorter sees it     <-- invisible
+    ## Concepts:       rows=0    sorter sees it     <-- invisible
+    ## **Concepts**    rows=0    sorter sees it     <-- invisible
+
+**Two readers of one thing, disagreeing about what the thing IS rather than what a row
+is** — and `_norm_heading` exists for exactly this question, its own docstring saying that
+treating such headings as different *"is how a page ends up with 'Key Policies' and 'Key
+Policies:' side by side"*. The section names are now `_LOOKUP_LIST_SECTIONS` alone, asked
+once, and a test greps `lookup_list_rows` for a second spelling of them.
+
+**The correlation is what makes that the reported shape rather than a theoretical one: a
+model that lowercases every name in the list is the same model that writes the HEADING
+lowercase.** So the variant most likely to be carrying the defect was precisely the variant
+the check could not see — which is why "again" was the right word, and why fixing the rows
+alone was always going to leave the commonest case open.
+
+The terminator had to follow the opener: with `[ \t]` required after the hashes a
+`##Claims` written without a space does not END the list, so that section's full sentences
+are read as names. **Widening what counts as a row widens what can be falsely refused**, so
+that one is pinned.
+
+**Stated gap, left out of BOTH readers together:** `## Key Concepts`,
+`## Entities and Concepts` and `## Concepts Covered` are still not the list. Widening to
+them is a separate judgement with its own crying-wolf risk and `LOBOTOMY.md` asks for the
+exact headings — and leaving them out of one reader only is exactly the state this bug has
+now been twice. `TwoReadersAgreeTest` asserts the property rather than the shapes: whatever
+heading `sort_lookup_lists` treats as a lookup list, `lookup_list_rows` must treat as one
+too.
+
 **`sort_lookup_lists` is deliberately left bullet-only, as a stated gap rather than a silent
 one.** Sorting `1.` rows moves the numbers with them and has to renumber; a table has a
 header and a separator that must stay on top. Both are real work with their own failure

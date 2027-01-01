@@ -5268,7 +5268,13 @@ def _post_process_session() -> None:
 _DONE_REFUSAL_LIMIT = 2
 
 
-_LOOKUP_SECTIONS_RE = r"^#{1,6}\s*%s\s*$(.*?)(?=^#{1,6}\s|\Z)"
+#: A heading line and everything under it, up to the next heading. The NAME is not in the
+#: pattern: which headings are the lookup lists is `_norm_heading`'s question, asked once
+#: below, rather than a second spelling of the section names.
+#: The lookahead recognises the same heading shapes the capture does, deliberately: with
+#: `[ \t]` required after the hashes a `##Concepts` written without a space would not END
+#: the previous section, so its rows would be read as part of that one.
+_LOOKUP_SECTION_SPLIT_RE = r"^(#{1,6}[ \t]*\S.*?)[ \t]*$(.*?)(?=^#{1,6}[ \t]*\S|\Z)"
 
 
 def lookup_list_rows(text: str) -> "list[str]":
@@ -5302,11 +5308,24 @@ def lookup_list_rows(text: str) -> "list[str]":
     discriminator `_is_lookup_row` uses: a name is short, a sentence is not.
     """
     rows: "list[str]" = []
-    for section in ("Entities", "Concepts"):
-        m = re.search(_LOOKUP_SECTIONS_RE % section, text, re.MULTILINE | re.DOTALL)
-        if not m:
+    # **The rows were unified and the SECTION match was not, which is how this came back.**
+    # The pattern interpolated the literal name with no IGNORECASE and no tolerance for
+    # trailing punctuation or emphasis, so `## concepts`, `## Concepts:` and
+    # `## **Concepts**` found nothing at all — while `sort_lookup_lists`, asking
+    # `_norm_heading(...) in _LOOKUP_LIST_SECTIONS`, saw every one of them. Two readers of
+    # one thing disagreeing about what it is, one level up from the bug that produced this
+    # function.
+    #
+    # And the correlation is what makes it the reported shape rather than a theoretical
+    # one: a model that lowercases every name in the list is the same model that writes the
+    # HEADING lowercase, so the variant most likely to carry the defect was the variant the
+    # check could not see. `_norm_heading` exists for exactly this — its own docstring says
+    # treating such headings as different "is how a page ends up with 'Key Policies' and
+    # 'Key Policies:' side by side".
+    for m in re.finditer(_LOOKUP_SECTION_SPLIT_RE, text, re.MULTILINE | re.DOTALL):
+        if _norm_heading(m.group(1).lstrip("#").strip()) not in _LOOKUP_LIST_SECTIONS:
             continue
-        lines = m.group(1).splitlines()
+        lines = m.group(2).splitlines()
         marked, bare = [], []
         for line in lines:
             s = line.strip()

@@ -23,6 +23,21 @@ list and writing one are different jobs, so the reader has to accept every shape
 arrives in, because anything it does not match is filed as prose and goes not merely
 unsorted but unchecked.
 
+**And it came back, one level up: the ROWS were unified and the SECTION match was not.**
+Reported again as *"The concepts list is lower case again, at least for one sources page"*.
+The reader interpolated the literal name into a pattern with no IGNORECASE and no tolerance
+for trailing punctuation or emphasis, so `## concepts`, `## Concepts:` and `## **Concepts**`
+matched nothing at all — while `sort_lookup_lists`, asking
+`_norm_heading(...) in _LOOKUP_LIST_SECTIONS`, saw every one of them. Two readers of one
+thing, disagreeing about what the thing IS rather than what a row is.
+
+**The correlation is what makes that the reported shape rather than a theoretical one**: a
+model that lowercases every name in the list is the same model that writes the HEADING
+lowercase, so the variant most likely to carry the defect was the variant the check could
+not see. `HeadingShapeTest` is that half, and `TwoReadersAgreeTest` pins the property
+underneath it — whatever heading `sort_lookup_lists` treats as a lookup list, this reader
+must treat as one too, because the alternative is the state this bug was twice.
+
 The other half is not crying wolf, which is what `NotCryingWolfTest` is for: a properly
 capitalised list in any shape must go straight through, an introductory sentence above the
 bullets must not be counted as a row, and "bell hooks" must still be allowed to be
@@ -276,6 +291,112 @@ class SorterGapIsStatedTest(unittest.TestCase):
     def test_the_schema_asks_for_bullets(self):
         text = (Path(__file__).resolve().parent.parent / "LOBOTOMY.md").read_text()
         self.assertIn("one name per row", text)
+
+
+class HeadingShapeTest(unittest.TestCase):
+    """Which heading IS the lookup list — the second half of the same bug."""
+
+    def _rows(self, heading):
+        return agent.lookup_list_rows(
+            HEAD + heading + "\n\n" + bullets(LOWER) + "\n## Sources\n\n- x\n")
+
+    def test_the_canonical_heading_still_works(self):
+        self.assertEqual(len(self._rows("## Concepts")), len(LOWER))
+
+    def test_a_lowercase_heading_is_the_same_section(self):
+        """The reported shape, and the one most correlated with the defect: the model that
+        lowercases the names lowercases the heading."""
+        self.assertEqual(len(self._rows("## concepts")), len(LOWER))
+
+    def test_a_trailing_colon_is_the_same_section(self):
+        self.assertEqual(len(self._rows("## Concepts:")), len(LOWER))
+
+    def test_emphasis_is_the_same_section(self):
+        self.assertEqual(len(self._rows("## **Concepts**")), len(LOWER))
+
+    def test_any_heading_level_is_read(self):
+        for h in ("# Concepts", "### Concepts", "#### Concepts"):
+            with self.subTest(heading=h):
+                self.assertEqual(len(self._rows(h)), len(LOWER))
+
+    def test_a_heading_written_without_a_space_is_read(self):
+        self.assertEqual(len(self._rows("##Concepts")), len(LOWER))
+
+    def test_an_unrelated_section_is_never_the_list(self):
+        """The not-crying-wolf half: widening which headings count widens what can be
+        falsely refused, and `## Claims` is full sentences."""
+        for h in ("## Claims", "## Overview", "## Summary", "## Sources"):
+            with self.subTest(heading=h):
+                self.assertEqual(self._rows(h), [])
+
+    def test_a_following_section_does_not_bleed_into_the_list(self):
+        """Including one whose heading is written without a space — if the terminator does
+        not recognise the same shapes the opener does, `## Claims`' sentences are read as
+        names."""
+        body = (HEAD + "## concepts\n\n" + bullets(LOWER)
+                + "##Claims\n\n- A full sentence which is prose and not a name.\n")
+        rows = agent.lookup_list_rows(body)
+        self.assertEqual(rows, LOWER)
+
+    def test_the_lowercase_heading_is_refused_end_to_end(self):
+        """The reported bug is a refusal that did not happen, so the refusal is the only
+        assertion that proves anything."""
+        with TempWiki():
+            agent.init_session(inbox_path="raw/x.md")
+            out = agent.TOOL_FNS["create_file"]({
+                "path": "wiki/sources/x-2026-y.md", "title": "A Source 2026",
+                "type": "source",
+                "body": HEAD + "## Entities\n\n" + bullets(LOWER)
+                        + "\n## concepts\n\n- another concept\n",
+            })
+        self.assertTrue(out.startswith("Error"), out)
+        self.assertIn("lowercase", out)
+
+
+class TwoReadersAgreeTest(unittest.TestCase):
+    """The property the fix is, rather than the shapes it happens to cover."""
+
+    HEADINGS = ("## Concepts", "## concepts", "## CONCEPTS", "## Concepts:",
+                "## **Concepts**", "## Entities", "## entities", "## Entities.",
+                "### Concepts", "##Concepts", "## Claims", "## Overview",
+                "## Key Concepts", "## Entities and Concepts", "## Sources")
+
+    def test_the_sorter_and_the_reader_pick_the_same_sections(self):
+        for h in self.HEADINGS:
+            with self.subTest(heading=h):
+                sorter = (agent._norm_heading(h.lstrip("#").strip())
+                          in agent._LOOKUP_LIST_SECTIONS)
+                reader = bool(agent.lookup_list_rows(
+                    HEAD + h + "\n\n" + bullets(PROPER) + "\n"))
+                self.assertEqual(
+                    sorter, reader,
+                    f"{h!r}: sort_lookup_lists says {sorter}, lookup_list_rows says "
+                    f"{reader} — two readers disagreeing about which section is the "
+                    f"lookup list is the bug this module exists for, twice over")
+
+    def test_the_section_names_are_not_spelled_twice(self):
+        """One list, asked by one function. A second spelling is how the two drifted."""
+        import inspect
+        src = inspect.getsource(agent.lookup_list_rows)
+        self.assertIn("_LOOKUP_LIST_SECTIONS", src)
+        for literal in ('"Entities"', '"Concepts"', "'Entities'", "'Concepts'"):
+            self.assertNotIn(literal, src,
+                             f"{literal} is spelled inside lookup_list_rows; the section "
+                             f"names belong to _LOOKUP_LIST_SECTIONS alone")
+
+
+class StatedGapTest(unittest.TestCase):
+    """What is deliberately still not matched, so it is a stated gap and not a silent one."""
+
+    def test_a_qualified_heading_is_not_the_list(self):
+        """`## Key Concepts` and `## Entities and Concepts` are read by NEITHER reader.
+        Widening to them is a separate judgement with its own crying-wolf risk, and
+        LOBOTOMY.md asks for the exact headings — so they are left out together rather
+        than in one reader only, which is the state this module exists to prevent."""
+        for h in ("## Key Concepts", "## Entities and Concepts", "## Concepts Covered"):
+            with self.subTest(heading=h):
+                self.assertEqual(
+                    agent.lookup_list_rows(HEAD + h + "\n\n" + bullets(LOWER)), [])
 
 
 if __name__ == "__main__":
