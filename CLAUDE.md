@@ -1625,6 +1625,65 @@ and indentation is a spelling.*
 per autolink here, quadratic over a whole-wiki relink. See the backstop entry above — the
 scan is 3.5× cheaper and gone entirely inside `title_map_sweep()`.
 
+**A stale-cache rebuild threw away every compiled pattern, and that un-did the lazy
+compilation above.** Asked after a `title map cache stale (a wiki page changed outside
+_atomic_write)` line appeared with nobody editing the tree — *"does MCP violate? or new
+page?"* **Neither**, and both halves were checked rather than assumed: every MCP tool's
+data arrives over HTTP through `_atomic_write` (`NoSecondWriterTest` pins it), and the only
+`write_text` calls in `serve.py` that skip the chokepoint write files in `raw/`, which the
+backstop never scans. A CREATE cannot produce that line either — `_atomic_write` handles it
+with `if not _existed: _title_map_cache = None; return`, which invalidates outright and
+returns BEFORE the staleness path, so the next build is a plain rebuild that logs nothing.
+
+The line means the cache was live and the scan found a page newer than the watermark and
+unvetted. Vetting happens only inside `elif _title_map_cache is not None:`, and a rebuild
+sets the cache to `None` and THEN spends ~0.76s reading 20,000 pages — so a write landing
+in that window is unvetted by construction, which the code says out loud: *"a write that
+lands mid-scan is still caught as stale on the next call."* It fails in the safe direction,
+and **`relink.py` makes it routine**, since that runs in its own process and every page it
+writes is a bypass write from the server's point of view.
+
+**So the message is benign and the COST was not.** The rebuild ran
+`_title_regex_cache = {}`, on the reasoning that *"any compiled regex keyed by a title that
+was renamed or removed would otherwise linger forever"* — which is a MEMORY argument, not a
+correctness one, because lookups only ever happen for titles in the current map. Both
+caches are pure functions of the title STRING: the pattern is `_title_alts(title)` plus
+module constants, the tokens are the title's folded `\w+` words. Nothing a rebuild changes
+can make an entry for a surviving title wrong. Measured on a 6,000-title single-vocabulary
+fixture, autolinking a fully-warm page immediately after a rebuild:
+
+    patterns KEPT       0.23s
+    patterns CLEARED   18.60s      80x
+
+So one stale-cache rebuild cost an otherwise-warm page its cold figure again — at 22,174
+titles and with compilation superlinear in word count, that is a floor. **Pruning answers
+the original concern exactly**: the caches are filtered to the surviving title set after
+the map is built, so a rename or a merge cannot grow them without bound, and every title
+that still exists keeps its pattern.
+
+**`_no_autolink_titles` must still be cleared, and that is the half to get wrong.** It is
+read from each page's frontmatter — wiki STATE, not a function of the title — so a page
+that loses `no_autolink: true` has to be picked up; retaining it would silently keep that
+page unlinkable for ever. `_vetted_mtimes` stays cleared too, superseded by the fresh
+watermark. Given this file's standing warning that the invalidation logic "has been a
+repeat bug source", both directions of the flag are pinned by a test, and the mutation for
+it is `_no_autolink_titles or set()`.
+
+**Retention's PRESENCE cannot be mutation-tested**, the third guard in a row with that
+property: clearing the caches makes the autolinker slower and not wrong.
+`tests/test_title_cache_retention.py` pins the correctness instead — a kept pattern must
+produce byte-identical output to a fresh one, a renamed title loses its old pattern, an
+alias is pruned with its page — and asserts the saving by **counting `_title_alts` calls,
+never by timing**. The two catchable halves, the prune and the frontmatter-derived set,
+each have a mutation.
+
+**And the benchmark was wrong before it was right for the FIFTH time in this file, in the
+exact way this file already documents.** The first fixture gave every synthetic title a
+unique `X<i>` suffix, so all 6,000 failed the body prefilter, the hot loop never ran, and
+it reported **0 patterns compiled and a 0.07s cold autolink** — a number that looks like
+success and measures nothing. Titles and prose have to come from ONE vocabulary. *A
+measurement whose fixture cannot reach the code it names is not a measurement.*
+
 **A comma in a title is optional in the text** (`_FLEX_CHARS[","]`), and the failure it
 fixes is a WRONG link rather than a missing one. A wiki holding "University of California"
 beside "University of California, Merced" linked prose saying *University of California

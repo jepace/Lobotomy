@@ -7633,10 +7633,23 @@ def _build_title_map() -> list[tuple[str, str]]:
             return _title_map_cache
         log.debug("title map cache stale (a wiki page changed outside _atomic_write) — rebuilding")
         _title_map_cache = None
-    # The set of titles is changing (that's why we're rebuilding) — any compiled regex
-    # keyed by a title that was renamed or removed would otherwise linger forever.
-    _title_regex_cache = {}
-    _title_tokens_cache = {}
+    # _title_regex_cache and _title_tokens_cache are deliberately NOT cleared here, and
+    # are pruned to the surviving titles at the bottom instead. Both are pure functions of
+    # the title STRING — the pattern is _title_alts(title) plus module constants, the
+    # tokens are the title's folded \w+ words — so neither depends on anything a rebuild
+    # changes, and an entry for a title that still exists is still correct. Clearing them
+    # made every rebuild re-pay cold compilation of the whole corpus (~17,500 patterns at
+    # up to 105ms each for a seven-word name), which is what made a single stale-cache
+    # rebuild cost an otherwise-warm autolink its 36.8s cold figure again.
+    #
+    # The comment this replaces was right about the hazard and wrong about the remedy: an
+    # entry keyed by a renamed or removed title "would otherwise linger forever", which is
+    # a MEMORY argument, not a correctness one, since lookups only ever happen for titles
+    # in the current map. Pruning answers it exactly, and keeps the patterns that survive.
+    #
+    # _no_autolink_titles is rebuilt by the loop below because it is read from each page's
+    # frontmatter — wiki state, not a function of the title — so it must still be cleared
+    # here, before that loop repopulates it.
     _no_autolink_titles = set()
     _vetted_mtimes = {}  # superseded: the fresh watermark below covers everything on disk
     _title_map_built_at = time.time()  # captured before the scan, so a write that lands
@@ -7684,6 +7697,17 @@ def _build_title_map() -> list[tuple[str, str]]:
     # the input order leaked straight through.
     raw.sort(key=lambda x: (-len(x[0]), x[0].lower()))
     _title_map_cache = raw
+    # Drop cached patterns and token sets for titles that no longer exist, so a rename or
+    # a merge cannot make these grow without bound across a long-running process. Done
+    # here rather than by clearing above: every surviving title keeps its compiled
+    # pattern, which is the whole point.
+    _surviving = {t for t, _ in raw}
+    if _title_regex_cache:
+        _title_regex_cache = {k: v for k, v in _title_regex_cache.items()
+                              if k in _surviving}
+    if _title_tokens_cache:
+        _title_tokens_cache = {k: v for k, v in _title_tokens_cache.items()
+                               if k in _surviving}
     log.debug("built title map with %d entries", len(raw))
     return _title_map_cache
 

@@ -885,6 +885,16 @@ MUTATIONS = [
     # makes merge_page and rename_page slower and not wrong. What these two mutate is its
     # CORRECTNESS, as the realistic copy-paste bug: prefiltering on the wrong page's name.
     # A prefilter that is too aggressive leaves a link to a DELETED page.
+    # Retaining the compiled patterns across a rebuild cannot be mutated for its
+    # PRESENCE — clearing them makes the autolinker slower and not wrong. These mutate the
+    # two halves that ARE catchable: the prune that keeps them bounded, and the one cache
+    # that must still be rebuilt because it reads frontmatter rather than the title.
+    ("autolink: a rebuild prunes patterns for titles that are gone",
+     "    _surviving = {t for t, _ in raw}",
+     "    _surviving = {t for t, _ in raw} | set(_title_regex_cache)"),
+    ("autolink: no_autolink is rebuilt from frontmatter, never retained",
+     "    _no_autolink_titles = set()",
+     "    _no_autolink_titles = _no_autolink_titles or set()"),
     ("merge: the repoint prefilter tests the LOSER's filename",
      "    _loser_name = loser.name.lower()",
      "    _loser_name = surv.name.lower()"),
