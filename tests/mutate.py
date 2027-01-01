@@ -365,6 +365,15 @@ MUTATIONS = [
      '            "serverInfo": {"name": "lobotomy", "version": server_version(client)},\n'
      '            "instructions": "",',
      "tools/mcp_server.py"),
+    # Compilation is LAZY and its absence cannot be caught as a failure — reverting it
+    # makes the autolinker slower, not wrong. What is mutable is its correctness and its
+    # call site, which is the shape CLAUDE.md records as un-applying itself silently.
+    ("lazycompile: the compile is deferred to the substitution site",
+     "        combined = _title_regex_cache.get(title)",
+     "        combined = _build_title_regex(title)"),
+    ("lazycompile: the deferred compile actually happens",
+     "            if combined is None:\n                combined = _build_title_regex(title)",
+     "            if combined is None:\n                pass"),
     ("deferlink: the scope actually defers the link pass",
      "    if _in_deferred_autolink():\n        _link_tl.defer.append(rel)\n        return",
      "    if False:\n        _link_tl.defer.append(rel)\n        return"),
@@ -963,8 +972,8 @@ MUTATIONS = [
     ("paths: group 1 consumes bare relative paths",
      # The one that actually bit: "../sources/backgammon-wikipedia.md" in prose had
      # its titles linked inside it, and group 1 then protected the damage forever.
-     '                r"(" + _LINK_G1 + r"|" + _BARE_URL + r"|" + _BARE_PATH',
-     '                r"(" + _LINK_G1 + r"|" + _BARE_URL'),
+     '            r"(" + _LINK_G1 + r"|" + _BARE_URL + r"|" + _BARE_PATH',
+     '            r"(" + _LINK_G1 + r"|" + _BARE_URL'),
     ("nested repair: never invent a directory target",
      # The old fallback truncated at the first '[' and produced "[X](../sources)",
      # which resolves — so lint went quiet while the real target was gone.
@@ -973,8 +982,8 @@ MUTATIONS = [
     ("urls: group 1 consumes bare URLs",
      # Without this a title appearing in a URL path gets linked inside the URL,
      # breaking the URL and linking a page the sentence was not about.
-     '                r"(" + _LINK_G1 + r"|" + _BARE_URL + r"|" + _BARE_PATH',
-     '                r"(" + _LINK_G1 + r"|" + _BARE_PATH'),
+     '            r"(" + _LINK_G1 + r"|" + _BARE_URL + r"|" + _BARE_PATH',
+     '            r"(" + _LINK_G1 + r"|" + _BARE_PATH'),
     ("urls: mangled ones are healed",
      # Prevention alone leaves every page that already carries one broken forever,
      # since group 1 protects the damage.
@@ -1278,7 +1287,7 @@ MUTATIONS = [
      '_FLEX_CHARS[","] = ",?"',
      '_FLEX_CHARS[","] = ","'),
     ('autolink: a code span is protected like a link',
-     '                + r"|" + _CODE_SPAN + r")"',
+     '            + r"|" + _CODE_SPAN + r")"',
      '                + r")"'),
     ('autolink: a fenced block is skipped',
      '            if is_heading[i] or is_fenced[i]:',

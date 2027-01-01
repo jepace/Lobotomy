@@ -1549,19 +1549,77 @@ multi-word title, so each pattern is large. `_title_regex_cache` pays this once 
 per PROCESS, so it lands on the first writes after a restart (a deploy is a restart) and
 is free afterwards; the warm figure is the one an ordinary save sees.
 
-**Lazy compilation is the obvious fix and the measurement killed it.** The precedent is in
-this same function — `_upgrade` is compiled on the first line that could use it, deliberately
-— so deferring `combined` the same way looked free. Counted first: **17,494 of 17,696
-surviving titles (98.9%) pass the per-line gate on at least one line**, so 202 compilations
-would have been avoided out of 17,696. A single-word title like "Investigation" passes the
-gate wherever that word appears, and a single-domain wiki is full of them. The patch was
-not written. *Measuring a fix before building it is cheaper than measuring it afterwards.*
+**Lazy compilation looked obvious, was measured, rejected — and the rejection was right
+about the page it was measured on and wrong everywhere else.** The precedent is in this
+same function: `_upgrade` is compiled on the first line that could use it, deliberately, so
+deferring `combined` the same way looked free. Counted first, on a 141KB page: **17,494 of
+17,696 surviving titles (98.9%) pass the per-line gate on at least one line**, so 202
+compilations would have been avoided out of 17,696. A single-word title like
+"Investigation" passes the gate wherever that word appears, and a single-domain wiki is
+full of them. The patch was not written. That number was flagged as fixture-dependent in
+the optimistic direction, and it is a floor on the saving rather than a verdict.
 
-That number is fixture-dependent in the optimistic direction — a 110-word vocabulary makes
-almost every title reachable, where real prose is more varied — so it is a floor on the
-saving rather than a verdict. It is recorded because the reasoning generalises: the
-per-title costs (compilation) and the per-pair costs (matching) have to be attacked
-separately, and this change only touched the second.
+**It was generalised from one page size to all of them, and that is the whole defect**
+(`_build_title_regex`). Reported as a curation client finding *"every call now times out,
+including read-only dry runs on small pages"*, with the log naming the cost precisely:
+
+    autolink: no changes in wiki/entities/putin.md (132.6s, 22173 titles)
+    api_mcp_write entities/putin.md: 1788 -> 189 chars
+    POST /api/mcp/write -> 200 in 133163ms  << SLOW
+
+**One hundred and thirty-two seconds to link a 1.8KB page, and find nothing.** The gate's
+selectivity is a function of HOW MANY LINES THERE ARE, which the 141KB measurement could
+not see: a multi-word title needs all its tokens on ONE line, and a short page has twenty
+of them. Measured across three page sizes on one 22,000-title fixture, which reproduces the
+98.9% above and so is comparable to the fixture that rejected this:
+
+    page      survivors   reach a line          wasted compiles
+    1.7KB        18,889    3,456 ( 18.3%)                15,433
+    40KB         22,000   21,727 ( 98.8%)                   273
+    141KB        22,000   22,000 (100.0%)                     0
+
+Compilation is superlinear in the name's word count, because `_title_alts` emits an
+alternative per contiguous word sub-span: **0.9ms at one word, 17.7ms at four, 38.9ms at
+five, 105.8ms at seven** — and the fixed group-1 preamble is 0.3ms of that, so it is all
+`_title_alts`. End to end at 8,000 titles against a small page: 6,983 survivors, **1,488
+patterns actually compiled, 12.6s against ~140.5s — 11.2×**; at 22,000 titles the cold pass
+is 36.8s. A warm pass is unchanged, since the cache is the cache.
+
+**A curation pass is small pages almost exclusively** — emptying a one-word page writes ~200
+characters — so the case the rejection did not cover is the one the tier exists for. The
+general form, and this file's own trap from the other side: *a measurement is a finding
+about the case measured, and generalising it to a case it could not see is how a correct
+rejection becomes a wrong one.* The cure is the same as for the fixture traps above — vary
+the axis the cost actually depends on, which here was the page, not the title count.
+
+**It cannot be mutation-tested for its PRESENCE**, the same as the per-line gate: reverting
+it makes the autolinker slower and not wrong. What is testable is its CORRECTNESS, and
+`tests/test_autolink_lazy_compile.py` is the oracle — a lazily-compiled pass must produce
+byte-identical output to an eagerly-compiled one, where "eager" is reproduced exactly as the
+old loop did it. The saving is asserted by COUNTING compiled patterns, never by timing, for
+`test_inbox_listing`'s reason; and the call site is mutated, because this file already
+records that a scoped call site can revert with the whole suite still green.
+
+One fixture fault worth keeping, the oldest shape here: the single-title test picked two
+words present in the body and checked they never shared the FIRST line, while the gate
+checks EVERY line — so the pair co-occurred further down and the assertion ran against a
+title that was legitimately compiled. It verifies the pair now instead of assuming it.
+*A fixture that cannot reach the code it names proves nothing.* And `assertNotIn` on the
+cache printed every compiled pattern, ~50KB of regex, to say one name was present.
+
+**`test_autolink_line_gate.py` had to follow the code**, for the reason its own docstring
+now gives: it read the compiled pattern out of `_title_regex_cache`, which held one for
+every candidate while compilation was eager. It is empty for precisely the titles whose
+lines the gate rejects — which is what that test is about — so it would have skipped every
+pair and failed on its own `skipped > 0` guard, saying the fixture had stopped reaching the
+code. It calls `_build_title_regex` now, which keeps the stated property that the oracle
+uses the production regex rather than a transcription.
+
+**Three mutation anchors went stale in the same change and `test_mutation_anchors` caught
+them in 56ms** — all three pinned the `re.compile` block by its text, at sixteen spaces of
+indentation, and it moved into a function at twelve. A guard MOVED, not a guard removed,
+which is what that module's own entry predicts. *An anchor is a dependency on a spelling,
+and indentation is a spelling.*
 
 **No longer open:** `_build_title_map`'s mtime backstop used to cost ~20,000 `stat()` calls
 per autolink here, quadratic over a whole-wiki relink. See the backstop entry above — the

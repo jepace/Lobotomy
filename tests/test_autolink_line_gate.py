@@ -117,9 +117,14 @@ class TheGateIsANecessaryConditionTest(unittest.TestCase):
     """Every pair the gate rejects is one the real regex would have left alone.
 
     This is the oracle, and it uses the PRODUCTION regex rather than a transcription of
-    it: `_autolink` populates `_title_regex_cache`, so running it once leaves the exact
-    compiled pattern for every candidate title in hand. A test that rebuilt the pattern
-    itself would pass while the real one drifted away from it.
+    it: it calls `agent._build_title_regex`, the same function `_autolink` compiles
+    through. A test that rebuilt the pattern itself would pass while the real one drifted
+    away from it.
+
+    It used to read `_title_regex_cache` instead, which worked while every candidate
+    title was compiled up front. Compilation is lazy now — a title is compiled on the
+    first line it could appear on — so the cache is empty for precisely the titles whose
+    lines the gate rejects, which is what this test is about.
     """
 
     def setUp(self):
@@ -165,9 +170,13 @@ class TheGateIsANecessaryConditionTest(unittest.TestCase):
         checked = skipped = 0
         for title in self.titles:
             needed = agent._title_tokens_cache.get(title)
-            combined = agent._title_regex_cache.get(title)
-            if not needed or combined is None:
+            if not needed:
                 continue                      # never a candidate for this page
+            # Built through the production builder rather than read out of the cache.
+            # `_autolink` compiles LAZILY — only on a line the title could appear on — so
+            # the cache holds nothing for exactly the titles this test is about, and
+            # reading it would skip every pair and leave `skipped` at 0.
+            combined = agent._build_title_regex(title)
             probe = max(needed, key=len)
             for i, line in enumerate(lines):
                 if not line or probe not in lowered[i]:

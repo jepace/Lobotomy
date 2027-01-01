@@ -7385,6 +7385,24 @@ _title_upgrade_cache: dict = {}   # title -> compiled upgrade regex (or None)
 _UPGRADE_PENDING = object()      # "not compiled yet", distinct from "no upgrade possible"
 
 
+def _build_title_regex(title: str):
+    """Compile and cache this title's combined link/match pattern.
+
+    Split out of `_autolink`'s loop so it can be called at the point of USE rather than
+    once per candidate title — see the lazy-compilation note at the substitution site.
+    """
+    combined = _title_regex_cache.get(title)
+    if combined is None:
+        combined = re.compile(
+            r"(" + _LINK_G1 + r"|" + _BARE_URL + r"|" + _BARE_PATH
+            + r"|" + _CODE_SPAN + r")"
+            r"|(?<!\w)(" + _title_alts(title) + r")(?!\w)",
+            re.IGNORECASE,
+        )
+        _title_regex_cache[title] = combined
+    return combined
+
+
 def _title_upgrade_re(title: str):
     """Match this title where a sub-span of it is ALREADY linked. None for one-word titles.
 
@@ -8479,15 +8497,12 @@ def _autolink(args: dict) -> str:
         # on the title text, not on this target page — so it's cached across autolink
         # calls rather than recompiled from scratch every time, for every title, on
         # every page touched in an ingest.
+        #
+        # A cache HIT is taken here, because it is a dict lookup. A MISS is left to the
+        # substitution site, which only runs on a line this title could actually appear
+        # on — see the lazy-compilation note there. `None` already means "not compiled",
+        # so this needs no sentinel of its own.
         combined = _title_regex_cache.get(title)
-        if combined is None:
-            combined = re.compile(
-                r"(" + _LINK_G1 + r"|" + _BARE_URL + r"|" + _BARE_PATH
-                + r"|" + _CODE_SPAN + r")"
-                r"|(?<!\w)(" + _title_alts(title) + r")(?!\w)",
-                re.IGNORECASE,
-            )
-            _title_regex_cache[title] = combined
         # Link the FIRST mention in each section's prose, and every mention in a list or
         # table row. Later prose mentions are left bare — and an existing link on one is
         # removed, or the rule would only ever apply to newly written text while the
@@ -8652,6 +8667,21 @@ def _autolink(args: dict) -> str:
                     lines_lower[i] = _fold_diacritics(_upgraded).lower()
                     lines_tokens[i] = frozenset(re.findall(r"\w+", lines_lower[i]))
                     changed = True
+            # Compiled on the first line this title could actually appear on, not once
+            # per candidate title. `_title_alts` emits an alternative per contiguous word
+            # sub-span, so the pattern grows superlinearly with the name: measured at
+            # 0.9ms for a one-word title, 38.9ms at five words and 105.8ms at seven.
+            #
+            # CLAUDE.md records this being measured and REJECTED, and that measurement was
+            # right about the page it was taken on. On a 141KB page 100% of the titles
+            # surviving the body prefilter reach a line, so deferring saves nothing. The
+            # gate's selectivity is a function of how many lines there are: on a
+            # 1.7KB page only 18.3% of survivors reach one, so 81.7% of the compiles were
+            # for titles that never ran. A small page is the common case for a curation
+            # pass — emptying a one-word page writes ~200 characters — and it was the
+            # expensive one.
+            if combined is None:
+                combined = _build_title_regex(title)
             # functools.partial rather than a lambda: this is called once per regex
             # match, which the profile put at 731,390 times on a large page, and the
             # extra Python frame is pure overhead at that count.
