@@ -3656,6 +3656,61 @@ loser still says anything the survivor does not — and the plural pairs make th
 *more* likely to fire, not less, since a singular and a plural page are the case most
 likely to each hold something the other lacks.
 
+**And then the report could not SHOW them, because two correct decisions met**
+(`_DUPLICATE_MATCHES`, `groups_scanned`, `_MCP_MAX_DUPLICATE_GROUPS`). Reported by the same
+cleanup client one step later: *"I can't start them yet, because of how the duplicate
+finder reports results: it shows only the first 15 groups, and the plural pairs sort after
+all the exact matches. Last time there were 145 groups in total, so the plural ones are all
+below the cutoff."*
+
+**Neither half was a bug, which is exactly why this sat there.** The cap is honest — the
+reply says `145 group(s)` and `(showing 15)`, so nothing ever claimed to be complete — and
+the sort puts `exact` first deliberately, because *"a reader who meets a doubtful plural
+pair at the top trusts the whole report less"*. Put together on a report of any size, they
+place **every** `plural` group past the window with no way to step over it. The fold was
+added so those pairs could be worked through, and the report could not show the thing it
+had just learned to see.
+
+Both halves of the fix are cheap because the expensive half is untouched:
+`duplicate_page_groups` reads every page either way, and `match`/`offset`/`limit` only
+choose which of its answers are serialized. Four decisions:
+
+- **An unknown `match` is refused, not ignored.** A typo falling through to "everything"
+  hands back 15 exact groups to a caller that asked for plurals, which reads as *there are
+  no plural pairs* — a confident wrong answer about the one thing being looked for. The
+  refusal lists the accepted values, and a test follows it and asserts they work.
+- **`groups_total` counts the groups that MATCHED**, never every group in the wiki.
+  Backwards, a caller stepping `offset` through a filtered view is told how long some other
+  view is and paging cannot terminate. `groups_scanned` keeps the whole report's size in
+  view so a filtered answer still says what it was drawn from, and an offset past the end is
+  an **empty page rather than an error** — that is how a pager knows it is done, so the
+  dispatch says "that is the end of the list" rather than the sentence it gives a genuinely
+  empty report.
+- **`limit` is clamped rather than refused**, `output_budget`'s choice: a caller asking for
+  more than the ceiling wants as much as it can get. The ceiling exists because this file
+  already records a report that shipped 331KB to describe one page.
+- **The line that says an answer is partial now names the next call.** It said only
+  `(showing 15)` — true, and naming no move — so it now gives the range, the next `offset`,
+  and on an unfiltered page that `match='plural'` reaches those pairs directly. Principle 4:
+  the whole report was a refusal that named a constraint.
+
+**`mcp_server.py` may not import `agent`** — `NoSecondWriterTest` asserts that with AST —
+so the filter vocabulary and the two bounds are a **declared copy**, pinned by a test rather
+than shared. That matters more than it looks: the numbers appear in a tool DESCRIPTION,
+which is the only documentation a connector gets before its first call, so a stale one is a
+lie told to every client. Inside the server they are one name — the first version of this
+change spelled the set twice and wrote a comment claiming it had not.
+
+**The CLI never had this and is left alone**: `find_duplicate_pages.py` prints every group,
+so the window is an MCP payload concern rather than a terminal one.
+
+**The fixture has to reproduce the SHAPE, not the rule.** Twenty-two exact groups and four
+plural pairs, with an assertion that the plural groups really are behind the cutoff — a
+three-group fixture proves the filter works and says nothing about the reported bug, which
+is this file's five-times-recorded fixture trap in its natural habitat. One ordinary fault
+on the way: `call_tool(client, name, args)`, and a test calling it `(name, args, client)`
+got `unknown tool: {...}` — the argument dict reported as a tool name.
+
 **`server/discover` — the probe in the log was a mandatory method we did not implement**
 (`handle_message`). Observed on the live server:
 

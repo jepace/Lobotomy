@@ -190,7 +190,7 @@ from agent import (
                    _read_file, _read_section, init_session,
                    output_budget, output_budget_tokens,
                    immutable_page_reason, _replace_text, _unlinked_len,
-                   duplicate_page_groups,
+                   duplicate_page_groups, DUPLICATE_MATCH_KINDS,
                    # For /api/mcp/curate/create. Imported by NAME rather than reached as
                    # `agent.x`: serve.py has no module-level `import agent`, so that is a
                    # NameError at runtime, and this file has already shipped one of those
@@ -3690,12 +3690,62 @@ def api_mcp_duplicates():
     ok, err = _api_auth("mcp_key")
     if not ok:
         return err
+    # **The cap was honest and the plural groups were still unreachable**, which is the
+    # gap this answers. Reported by a cleanup client: *"it shows only the first 15 groups,
+    # and the plural pairs sort after all the exact matches. Last time there were 145
+    # groups in total, so the plural ones are all below the cutoff."* Correct — the sort
+    # puts `exact` first deliberately, so that a doubtful pair never heads the report, and
+    # at 145 groups that ordering put every single `plural` group past a 15-group window
+    # with no way to step over it. The fold that finds those pairs was added precisely so
+    # they could be worked through, so the report was withholding the thing it had just
+    # learned to see.
+    #
+    # Both halves are cheap because the expensive half is unchanged: `duplicate_page_groups`
+    # reads every page in the wiki either way, and these only choose which of its answers
+    # are serialized.
+    match = (request.args.get("match") or "").strip().lower()
+    # **An unknown filter is refused rather than ignored**, and that direction is the whole
+    # point: a typo silently falling through to "everything" would hand back 15 exact
+    # groups to a caller that asked for plurals, which reads as "there are no plural
+    # pairs" — a confident wrong answer about the very thing being looked for. Listing the
+    # accepted values names the call that works rather than the constraint.
+    if match and match not in _DUPLICATE_MATCHES:
+        return {"error": (f"unknown match {match!r} — use one of "
+                          f"{', '.join(sorted(_DUPLICATE_MATCHES))}, or omit it for all"),
+                "code": "BAD_MATCH"}, 400
+    try:
+        offset = max(0, int(request.args.get("offset") or 0))
+    except ValueError:
+        return {"error": "offset must be a whole number", "code": "BAD_OFFSET"}, 400
+    try:
+        limit = int(request.args.get("limit") or _MCP_MAX_FINDINGS)
+    except ValueError:
+        return {"error": "limit must be a whole number", "code": "BAD_LIMIT"}, 400
+    # Clamped rather than refused, the same choice `output_budget` makes: a caller asking
+    # for more than the ceiling wants as much as it can get, not an error. The ceiling
+    # exists because a group carries a path and a title per page, and this file already
+    # records a report that shipped 331KB to describe one page — bounding the obvious
+    # container is what stops that.
+    limit = max(1, min(limit, _MCP_MAX_DUPLICATE_GROUPS))
     try:
         groups = duplicate_page_groups()
     except OSError as e:
         return {"error": f"scan failed: {e}", "code": "SCAN_FAILED"}, 500
-    return {"ok": True, "groups": groups[:_MCP_MAX_FINDINGS],
+    scanned = len(groups)
+    if match:
+        groups = [g for g in groups if g.get("match") == match]
+    # **`groups_total` counts the groups that MATCHED, not every group in the wiki**, and
+    # getting that backwards would make paging unable to terminate: a caller stepping
+    # `offset` through a filtered view has to be told how long that view is, not how long
+    # some other one is. `groups_scanned` keeps the whole report's size in view so a
+    # filtered answer still says what it was drawn from. An offset past the end returns an
+    # empty page rather than an error — that is how a pager knows it is done.
+    page = groups[offset:offset + limit]
+    return {"ok": True, "groups": page,
             "groups_total": len(groups),
+            "groups_scanned": scanned,
+            "offset": offset,
+            "match": match or "all",
             "pages_total": sum(len(g["pages"]) for g in groups)}
 
 
@@ -3995,6 +4045,16 @@ def api_mcp_report():
 
 #: Findings reported per check. `page_report.py`'s CLI defaults to 15 for the same reason.
 _MCP_MAX_FINDINGS = 15
+
+#: Accepted `match` filters on the duplicate report — `agent.DUPLICATE_MATCH_KINDS`, not a
+#: second list. A rule added to `duplicate_page_groups` must become a value this route
+#: accepts; respelling the set here is how it would become one this route rejects instead.
+_DUPLICATE_MATCHES = frozenset(DUPLICATE_MATCH_KINDS)
+
+#: Ceiling on one page of duplicate groups. Higher than `_MCP_MAX_FINDINGS` because a
+#: group is a few titles and paths rather than page excerpts, and a cleanup works through
+#: the list rather than reading one finding.
+_MCP_MAX_DUPLICATE_GROUPS = 60
 
 
 # ---------------------------------------------------------------------------

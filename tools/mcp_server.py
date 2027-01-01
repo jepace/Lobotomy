@@ -128,6 +128,18 @@ PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 #: Where the client's settings live by default. `/settings` prints exactly this file.
 DEFAULT_KEY_FILE = "~/.lobotomy/mcp.json"
 
+#: The `match` values the duplicate report emits, and the paging bounds the route applies.
+#: **These are a declared COPY of `agent.DUPLICATE_MATCH_KINDS`, `_MCP_MAX_FINDINGS` and
+#: `_MCP_MAX_DUPLICATE_GROUPS`**, not a shared definition — this module may not import
+#: anything server-side (`NoSecondWriterTest` asserts it with AST), so the boundary that
+#: keeps it from becoming a second writer also keeps it from reading the server's
+#: constants. Two copies drift, so `tests/test_duplicate_paging.py` asserts they agree:
+#: the numbers appear in a tool DESCRIPTION, which is the only documentation a connector
+#: gets before its first call, so a stale one is a lie told to every client.
+DUPLICATE_MATCH_KINDS = ("exact", "plural")
+MAX_FINDINGS = 15
+MAX_DUPLICATE_GROUPS = 60
+
 
 class ConfigError(Exception):
     """The key file is missing, unreadable, malformed, or readable by other users."""
@@ -498,8 +510,28 @@ CURATE_TOOLS = [
             "of one utility, a page created twice under different wording. Report only: a "
             "parent holding company and its operating subsidiary normalise alike and are "
             "correctly TWO pages, so this says 'these collide', never 'merge these'. "
-            "Biggest groups first. Start a cleanup here."),
-        "inputSchema": {"type": "object", "properties": {}},
+            "Each group carries match: 'exact' for a normalised-title collision, 'plural' "
+            "for the weaker singular/plural fold (Tariff/Tariffs). Exact groups sort "
+            "first and biggest first, so on a large report every plural group is past the "
+            "first page: pass match='plural' to reach them, or step offset. Start a "
+            "cleanup here."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "match": {"type": "string", "enum": list(DUPLICATE_MATCH_KINDS),
+                          "description": ("only groups found by this rule; omit for all. "
+                                          "An unknown value is refused rather than "
+                                          "ignored")},
+                "offset": {"type": "integer",
+                           "description": ("skip this many groups, for paging through a "
+                                           "report longer than one page. The reply's "
+                                           "groups_total counts the groups MATCHING the "
+                                           "filter, which is what to page against")},
+                "limit": {"type": "integer",
+                          "description": (f"groups per page, default {MAX_FINDINGS}, "
+                                          f"clamped to {MAX_DUPLICATE_GROUPS}")},
+            },
+        },
     },
     {
         "name": "merge_pages",
@@ -561,7 +593,7 @@ TOOLS = TOOLS + WRITE_TOOLS
 #: `tool_arg_preview`'s own lesson, which is why `§` and `->` are positional here.
 _PREVIEW_ARGS = ("path", "section", "query", "loser", "survivor", "new_path", "title", "new_title",
                  "passage", "sources",
-                 "offset", "dry_run", "carry", "acknowledge_shrink")
+                 "offset", "match", "limit", "dry_run", "carry", "acknowledge_shrink")
 
 #: Arguments reported as a SIZE and never as text. `content` is a whole page and
 #: `old_text`/`new_text` are passages — logging them would put the thing being written
@@ -759,13 +791,35 @@ def call_tool(client: Client, name: str, args: dict) -> str:
                 f"{r.get('autolink') or 'No links changed.'}\n\n"
                 f"Revert at {r.get('revert','')}" if r.get("ok") else json.dumps(r))
     if name == "find_duplicate_pages":
-        r = client.get("/api/mcp/duplicates")
+        r = client.get("/api/mcp/duplicates", match=args.get("match", ""),
+                       offset=args.get("offset", 0), limit=args.get("limit", 0))
+        total = r.get("groups_total", 0)
+        shown, offset = len(r.get("groups") or []), r.get("offset", 0)
+        kind = r.get("match", "all")
         if not r.get("groups"):
-            return "No duplicate-looking page titles found."
-        head = (f"{r.get('groups_total', 0)} group(s), "
+            if offset and total:
+                # An empty page PAST the end is how a pager finds out it is done, so it
+                # must not read as "none found" — which is the same sentence a genuinely
+                # empty report gives.
+                return (f"No groups at offset {offset}: there are {total} "
+                        f"{'' if kind == 'all' else kind + ' '}group(s), so that is the "
+                        f"end of the list.")
+            return ("No duplicate-looking page titles found."
+                    if kind == "all" else f"No {kind} groups found.")
+        head = (f"{total} {'' if kind == 'all' else kind + ' '}group(s), "
                 f"{r.get('pages_total', 0)} pages. Biggest first")
-        if r.get("groups_total", 0) > len(r["groups"]):
-            head += f" (showing {len(r['groups'])})"
+        if total > shown:
+            # **Say which slice this is and how to get the next one.** The old line said
+            # only "(showing 15)", so a caller looking at a 145-group report was told its
+            # answer was partial and given no way to see the rest — which is the gap this
+            # whole change is about.
+            last = offset + shown
+            head += f" (showing {offset + 1}-{last}"
+            if last < total:
+                head += f"; offset={last} for the next"
+            head += ")"
+        if kind == "all" and r.get("groups_scanned", 0) and total > shown:
+            head += ". match='plural' reaches the singular/plural pairs directly"
         return head + ":\n" + json.dumps(r["groups"], indent=1)
     if name == "merge_pages":
         r = client.post("/api/mcp/curate/merge",

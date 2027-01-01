@@ -6454,6 +6454,13 @@ def _title_map_cache_reset() -> None:
     _title_map_cache = None
 
 
+#: The `match` values `duplicate_page_groups` emits, in report order. One tuple rather
+#: than string literals in the function and a second copy in serve.py's filter: a rule
+#: added below has to become a value that route accepts, and two lists is how it would
+#: instead become a value that route rejects.
+DUPLICATE_MATCH_KINDS = ("exact", "plural")
+
+
 def duplicate_page_groups() -> "list[dict]":
     """Pages that probably describe one subject under different titles.
 
