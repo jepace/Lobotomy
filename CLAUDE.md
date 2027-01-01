@@ -4225,13 +4225,17 @@ repair was to answer first and work on a thread. Here the work the reply describ
 *already finished* when the link pass starts — `"Replaced N chars with M"` does not depend
 on linking having happened — so sending the reply first gives up nothing at all.
 
-**The safety argument is one sentence: an overlapping write and link costs LINKS, never
-TEXT.** `_autolink` re-reads the page from disk rather than working from a snapshot, so a
-pass that starts before a later edit picks that edit up. The one real race is two writers
-reaching their final write together, and an edit's own `_atomic_write` is last — so the
-loser is the link pass, and the page keeps every character while losing some links, which
-the next write or a relink repairs. That is the same direction `_autolink_now` already
-fails in, where a raising pass is logged and the write stands.
+**The safety argument was one sentence and it was FALSE, which cost a day's curation
+work — see the compare-and-swap entry below.** It read: *"an overlapping write and link
+costs LINKS, never TEXT. `_autolink` re-reads the page from disk rather than working from
+a snapshot, so a pass that starts before a later edit picks that edit up. The one real
+race is two writers reaching their final write together, and an edit's own
+`_atomic_write` is last — so the loser is the link pass."* Both halves are wrong in the
+same way. `_autolink` re-reads at the START and then spends up to ninety seconds working
+from exactly the snapshot that sentence denies; and the edit's write is last only when the
+link pass is quick, so on the one page where the pass is slow the LINK PASS writes last,
+every time. The conclusion is now true because `expect=` makes it true, not because the
+ordering was ever favourable.
 
 **Coalesced per page rather than locked, and the rejected design is the instructive one.**
 A lock around the link alone is unsound — a later edit could write between the pass's read
@@ -4269,6 +4273,85 @@ page on disk should never be in the unlinked state while a session is still writ
 which is `_autolink_now`'s whole reason for existing. What is given up is that a link pass
 losing a race is not retried automatically; the page keeps its text and the next write or a
 relink puts the links back.
+
+**A slow link pass laid a stale copy of a page over every edit that landed during it**
+(`_atomic_write`'s `expect=`, `StaleWriteError`, `_page_write_lock`, `_mark_link_dirty`).
+Reported mid-cleanup on a 500,000-character `donald-trump.md`: *"of the 27 writes I just
+made, 13 stuck and 14 were silently undone. Every one reported success… The Iran section is
+byte-identical to before, even though the tool said it replaced 225 characters with 545…
+The page size sometimes goes UP after a deletion."*
+
+**The client's diagnosis was a second worker holding a cached copy — close, and wrong in
+the detail that mattered.** The server is ONE process (`app.run(threaded=True)`) with no
+page cache; the second writer was the deferred autolink thread this file had just argued
+was safe. **Every writer here is a read-modify-write of the WHOLE page**, and `_autolink`
+reads at the top and writes at the bottom, ninety seconds later against 22,174 titles. Any
+`replace_passage` landing in between was overwritten by the pre-edit text, newly linked.
+
+That accounts for all three symptoms exactly, which is what made it the right diagnosis
+rather than a plausible one: the edit reverts; the tool's report of it was TRUE when made,
+because the write really did land and was undone afterwards; and a **deletion makes the
+page bigger**, because the deleted text comes back with links added. The scatter the
+reporter noticed — failures spread through the writes rather than grouped at one moment —
+is the signature of a ninety-second window against calls arriving every few seconds, not of
+one bad event.
+
+**Deferral is what exposed it, and the inline pass was the only thing protecting the text.**
+A single client is serial, so while the link ran inside the request the next call could not
+begin. Making it a background thread removed that serialization and nothing replaced it —
+so this is a regression from the commit that sped the route up, and the speed-up itself was
+right.
+
+`expect=` is a compare-and-swap at the one write chokepoint: pass the exact text the new
+content was built from, and the write is refused with `StaleWriteError` if the file no
+longer says that. Five decisions:
+
+- **The comparison and the rename happen under a per-page lock.** Without it a CAS narrows
+  the window rather than closing it, which is the kind of fix that makes a bug rarer and
+  therefore harder to report. `_write_locks` entries are never popped — two threads holding
+  two different locks for one file is no lock at all, and a lock is ~100 bytes against
+  22,000 pages.
+- **Omitting `expect` stays last-write-wins, deliberately.** A revert, a create and a
+  frontmatter-only field edit that re-reads immediately before writing are not rebuilding
+  the page from an earlier read, and making them CAS would refuse writes that are safe.
+  The rule is *pass `expect` when there is a gap between your read and your write*.
+- **A refused write records no revision.** `_snapshot_version` runs inside the write, so
+  the CAS fires before it — otherwise page history fills with revisions for writes that
+  never landed, and the one store that can recover a lost edit becomes the thing burying
+  it.
+- **A lost race inside a DEFERRED pass is retried, not dropped.** `_mark_link_dirty` sets
+  the coalescing flag the worker already reads, so the pass goes round again from the fresh
+  text and the links arrive. An INLINE pass has no worker to ask: the page then keeps its
+  text and waits for the next write or a relink, which is the stated trade and the cheap
+  direction to be wrong in.
+- **`replace_text` CASes too**, although its window is microseconds rather than ninety
+  seconds — which is why it was never the reported symptom. It rebuilds the whole page from
+  offsets into its own read, so if anything wrote in between those offsets describe a
+  different file. Its refusal says **nothing was written and nothing was lost** and tells
+  the caller to re-read, because a client that cannot tell a refusal from a partial write
+  will retry and delete a second paragraph.
+
+**Stated limit, because it is the one thing this does not fix:** the lock is per-PROCESS,
+so `relink.py` in its own process is still a genuine second writer. The CAS helps there —
+it compares the bytes on disk — but two processes can interleave between the compare and
+the rename. That window is microseconds against the ninety seconds just closed, and this
+file already records that a two-writer wiki *"is exactly what the autolinker's cache
+invalidation assumes is not true"*; a whole-wiki relink beside live editing is unsafe for
+reasons that predate this.
+
+**The fingerprint in page history** is what confirms it on a live page, and is worth knowing
+for the next report: the deferred pass stamps `__relink` (via `deferred_autolink()`) or
+`__mcp-rewrite`, so a page losing writes this way shows those revisions interleaved with the
+client's own, each one restoring text the revision below it removed.
+
+**Two fixture faults in the test module, and the first was caught by the fixture's own
+guard** — `_link_with_edit_midway` asserts it actually reached its hook, and it had not,
+because the page body named no other page so no title was ever a candidate. The second
+needed the assertion to catch it: fixing the body changed the string the test then tried to
+replace, so the "edit" landing mid-pass was a no-op and the page came back stale-linked
+looking exactly like the bug. *A fixture that cannot reach the code it names proves
+nothing*, for the seventh time in this file — and this time the repair for the first fault
+caused the second.
 
 **Reading one section of a source page was refused as if it were a write**
 (`_section_guard`'s `for_write`). Reported mid-cleanup with six paths and the exact text:

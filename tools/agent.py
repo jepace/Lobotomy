@@ -1592,14 +1592,65 @@ def _mkdir_inheriting(d: Path) -> None:
         _inherit_owner(new)
 
 
-def _atomic_write(p: Path, content: str) -> None:
+#: One lock per page, so a read-modify-write can be made atomic against another thread's.
+#: Keyed by resolved path string; `_write_locks_lock` guards the dict itself.
+_write_locks: dict = {}
+_write_locks_lock = threading.Lock()
+
+
+def _page_write_lock(p: Path) -> threading.Lock:
+    """The lock for one page. Created on demand and never removed — a page's lock is ~100
+    bytes against a wiki of 22,000, and popping one risks two threads holding two different
+    locks for the same file, which is no lock at all."""
+    try:
+        key = str(p.resolve())
+    except OSError:
+        key = str(p)
+    with _write_locks_lock:
+        lk = _write_locks.get(key)
+        if lk is None:
+            lk = _write_locks[key] = threading.Lock()
+        return lk
+
+
+class StaleWriteError(Exception):
+    """A compare-and-swap write was refused: the file changed since it was read."""
+
+
+def _atomic_write(p: Path, content: str, expect: str = None) -> None:
     """Write content to p atomically: write to a sibling .tmp file, then rename.
 
     The replacement inherits the original file's owner and mode. mkstemp deliberately
     creates its file 0600 owned by the caller, and os.replace carries that onto the target
     — so without this, one `sudo python3 tools/relink.py` re-owns every page it touches to
     root:wheel 0600 and the server can no longer read or write its own wiki.
+
+    **`expect` is a compare-and-swap, and it exists because every writer here is a
+    read-modify-write of the WHOLE page.** Pass the exact text the new content was built
+    from and the write is refused with `StaleWriteError` if the file no longer says that —
+    so a caller that spent ninety seconds computing a new version of a page cannot lay its
+    stale copy over an edit that landed meanwhile. The comparison and the rename happen
+    under this page's lock, so they cannot be separated by another thread; without the
+    lock a CAS would only narrow the window rather than close it.
+
+    Omitting `expect` is the old behaviour, last-write-wins, and is right for a writer
+    that is not rebuilding the page from an earlier read of it — a revert, a create, a
+    frontmatter-only field edit that re-reads immediately before writing.
     """
+    global _title_map_cache
+    with _page_write_lock(p):
+        if expect is not None:
+            _now = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
+            if _now != expect:
+                raise StaleWriteError(
+                    f"{p.name} changed on disk since it was read "
+                    f"({len(expect)} chars then, {len(_now)} now) — refusing to overwrite "
+                    f"it with a version built from the older text")
+        _atomic_write_locked(p, content)
+
+
+def _atomic_write_locked(p: Path, content: str) -> None:
+    """`_atomic_write`'s body, with this page's lock already held."""
     global _title_map_cache
     _snapshot_version(p, content)
     # Capture pre-write state to decide below whether the title map cache actually needs
@@ -3714,7 +3765,18 @@ def _replace_text(args: dict) -> str:
     # As with update_section: the page no longer matches what this session read in full,
     # so a later whole-file update_file built from that read would undo this.
     _ctx()._session_stale_pages.add(wiki_rel)
-    _atomic_write(p, new_content)
+    # CAS on `content`, read at the top: this rebuilds the WHOLE page from that read, so
+    # if anything wrote in between, the passage offsets no longer describe this file and
+    # writing would silently revert that other write. The window is microseconds rather
+    # than the autolinker's ninety seconds, which is why this was never the reported
+    # symptom — but an edit arriving while an INGEST writes the same page is the same race,
+    # and refusing is the only answer that cannot lose somebody's text.
+    try:
+        _atomic_write(p, new_content, expect=content)
+    except StaleWriteError as e:
+        return (f"Not replaced — {e}. Nothing was written and nothing was lost. Read the "
+                f"passage again and resend: another write to this page landed between your "
+                f"read and this call, so the text around it may have moved.")
     _autolink_now(p)
     log.info("replace_text: %s (%d -> %d chars, page now %d bytes)",
              path, end - start, len(new), len(new_content))
@@ -5168,6 +5230,29 @@ def _spawn_autolink(rel: str, reason: str = "relink") -> None:
         _link_pending[rel] = False
     threading.Thread(target=_autolink_worker, args=(rel, reason),
                      daemon=True, name=_LINK_THREAD).start()
+
+
+def target_str_rel(p: Path) -> str:
+    """The wiki-relative path `_link_pending` is keyed by, or "" if p is outside the wiki."""
+    try:
+        return p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()
+    except (OSError, ValueError):
+        return ""
+
+
+def _mark_link_dirty(rel: str) -> None:
+    """Ask the deferred worker for this page to go round once more.
+
+    Only meaningful while a worker holds `rel`: a lost compare-and-swap inside a DEFERRED
+    pass is retried from the fresh text, which is what keeps the links. A lost CAS in an
+    inline pass has no worker to ask, and the page then keeps its text and waits for the
+    next write or a relink — the stated trade, and the cheap direction to be wrong in.
+    """
+    if not rel:
+        return
+    with _link_lock:
+        if rel in _link_pending:
+            _link_pending[rel] = True
 
 
 def _autolink_worker(rel: str, reason: str = "relink") -> None:
@@ -9170,7 +9255,20 @@ def _autolink(args: dict) -> str:
         # dry run is just this early return — the reported count is exactly what a real
         # run would do.
         return f"Would autolink {linked} title(s) in {target_str} (dry run — nothing written)."
-    _atomic_write(target_p, new_content)
+    # COMPARE-AND-SWAP, and this is the whole reason `expect` exists. `new_content` was
+    # built from `content`, read at the top of this function — and on donald-trump.md that
+    # read was ninety seconds ago, against 22,174 titles. Writing it unconditionally lays
+    # the page as it was at the START of this pass back over every edit that landed during
+    # it, which is how a `replace_passage` reported "Replaced 225 chars with 545" and left
+    # the section byte-identical, and how a page got BIGGER after a deletion (the deleted
+    # text came back, newly linked). Losing the race costs LINKS and never TEXT, which is
+    # the trade this file already claimed to make and did not.
+    try:
+        _atomic_write(target_p, new_content, expect=content)
+    except StaleWriteError as e:
+        log.info("autolink: %s — %s; relinking from the current text", target_str, e)
+        _mark_link_dirty(target_str_rel(target_p))
+        return f"Autolink superseded by a newer write to {target_str}; it will be relinked."
     log.debug("autolink: linked %d title(s) in %s (%.1fs, %d titles checked)", linked, target_str, elapsed, len(title_map))
     return f"Autolinked {linked} title(s) in {target_str}."
 

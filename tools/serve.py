@@ -175,7 +175,7 @@ from config import (cfg_get, cfg_bool, cfg_int, validate_config,
                     cfg_all_providers, cfg_write_llm)
 from agent import (
     deferred_autolink,
-    _spawn_autolink,REPO_ROOT, WIKI_DIR, RAW_DIR, page_display_title, _H1_RE,
+    _spawn_autolink, REPO_ROOT, WIKI_DIR, RAW_DIR, page_display_title, _H1_RE,
                    tool_arg_preview, parse_tool_args, _decode_stray_escapes,
                    fm_scalar, fm_quote, parse_tags_line, first_desc_line,
                    _page_section_names,
