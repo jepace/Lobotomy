@@ -6370,12 +6370,28 @@ def _merge_page_impl(loser_rel: str, survivor_rel: str, extra_aliases=(),
 
     # --- repoint every link that pointed at the loser -----------------------------
     import os as _os
+    # Hoisted: both were re-evaluated inside the per-link callback below, so `.resolve()`
+    # cost a syscall for every markdown link on every page in the wiki.
+    _loser_resolved = loser.resolve()
+    _surv_resolved = surv.resolve()
+    # A link can only resolve to the loser if its final path component IS the loser's
+    # filename — `.resolve()` of `a/b/../c.md` still ends in `c.md` — so a page whose text
+    # does not contain that name cannot possibly link to it. The same `basename not in`
+    # prefilter the autolinker's group 1 already carries, for the same reason: without it
+    # this loop reads every page in the wiki and then runs a regex with two filesystem
+    # resolves per link over all of it. Measured on a 3,002-page fixture with 75,020 links:
+    # 162,056 realpath() calls and 2.61s to repoint 20 pages, 0.67% of the wiki.
+    # Lowered on both sides because being wrong here leaves a DANGLING link to a deleted
+    # page; one lowered copy per page is far cheaper than the regex and syscalls it skips.
+    _loser_name = loser.name.lower()
     for f in wiki_pages():
-        if f.resolve() == loser.resolve() or is_generated_page(f):
+        if f.resolve() == _loser_resolved or is_generated_page(f):
             continue
         try:
             text = f.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            continue
+        if _loser_name not in text.lower():
             continue
 
         # **The SURVIVOR's own link to the loser is stripped, never repointed.** Repointing
@@ -6384,14 +6400,14 @@ def _merge_page_impl(loser_rel: str, survivor_rel: str, extra_aliases=(),
         # deleted, so the link would simply dangle. Plain text is the only answer that is
         # right afterwards, and it is the one `rename_page` already gives a link whose
         # display text the rename has made wrong.
-        _is_survivor = f.resolve() == surv.resolve()
+        _is_survivor = f.resolve() == _surv_resolved
 
         def _fix(m, _page=f, _self=_is_survivor):
             target = m.group(2).split("#", 1)[0]
             if not target or target.startswith(("http", "#", "mailto")):
                 return m.group(0)
             try:
-                if (_page.parent / target).resolve() != loser.resolve():
+                if (_page.parent / target).resolve() != _loser_resolved:
                     return m.group(0)
             except OSError:
                 return m.group(0)
@@ -6647,10 +6663,17 @@ def rename_page(old_rel: str, new_rel: str, new_title: "str | None" = None,
             + (f" {_self_frag} kept as a bare #fragment." if _self_frag else ""))
 
     edits = []
+    # Same `basename not in` prefilter as merge_page's repoint loop, for the same reason:
+    # a link can only resolve to `src` if its final path component IS src's filename, so a
+    # page not containing that name cannot link to it. Without it this reads every page in
+    # the wiki and runs a regex with a filesystem resolve per link over all of it.
+    _src_name = src.name.lower()
     for page in wiki_pages():
         if page.resolve() == src or is_generated_page(page):
             continue
         body = page.read_text(encoding="utf-8", errors="replace")
+        if _src_name not in body.lower():
+            continue
         prefix = "../" * len(page.parent.relative_to(WIKI_DIR).parts)
 
         def _fix(m, _page=page, _prefix=prefix):

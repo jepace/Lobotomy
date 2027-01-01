@@ -3458,6 +3458,60 @@ One reporting detail: the strip is counted as `self_links_stripped` rather than 
 `repointed`, because the merge CLI prints "N page(s) repointed" and calling a removal a
 repoint is a small lie in the one line a reader checks.
 
+**A merge read the whole wiki and resolved a path per LINK** (`merge_page`'s repoint
+loop, `rename_page`'s). Reported from a live cleanup as a merge that *"timed out twice but
+went through"*, twice over, with the reply each client got being the worst available one:
+*"The call failed after a long wait. The tool may have run. The outcome is unknown."*
+
+**It had run.** Checked on disk rather than reasoned about: the loser was gone, the
+survivor intact at 47,148 chars, and only ONE merge could have landed — once the loser is
+deleted the retry refuses with "not found", which is why a merge is safe to retry where
+`replace_passage` is not.
+
+**Neither curate tool had the `basename not in` prefilter**, which this file already
+records the autolinker's group 1 paying 19× for. The loop reads every page in the wiki in
+full and then runs `_MD_LINK_RE.sub` over all of it with a callback calling `.resolve()` —
+a filesystem syscall — **for every markdown link on every page**, plus `loser.resolve()`
+re-evaluated inside that callback, which is a second syscall per link. Measured on a
+3,002-page fixture carrying 75,020 links, repointing 20 pages:
+
+    realpath() calls   162,056  ->  3,554      46x
+    dry-run scan         2.61s  ->   0.16s     16x
+    pages repointed         20  ->      20     (identical)
+
+Only **0.67%** of the wiki mentioned the loser at all; the rest was the waste. The live
+wiki is four times that size and `donald-trump.md` alone carries 2,351 links, and a real
+merge adds a history snapshot per repointed page on top of the scan.
+
+**The safety argument is one sentence: a link can only resolve to the target if its final
+path component IS the target's filename** — `.resolve()` of `a/b/../c.md` still ends in
+`c.md` — so a page whose text does not contain that name cannot link to it. Lowered on
+both sides, because one lowered copy per page is far cheaper than the regex and syscalls
+it skips and **being wrong here is not the autolinker's kind of wrong**: a page wrongly
+skipped keeps a link to a page that is about to be DELETED. It assumes no symlinked
+directories under `wiki/`, which is the same assumption the rest of the tree makes.
+
+**Its PRESENCE cannot be mutation-tested**, the same as the per-line gate and lazy
+compilation: removing it makes these tools slower and not wrong. So
+`tests/test_repoint_prefilter.py` is an oracle — the prefiltered scan must agree with an
+unfiltered one about which pages link to the loser, where "unfiltered" is reproduced by
+admitting every page — and the two mutations break its CORRECTNESS as the realistic
+copy-paste bug, prefiltering on the other page's filename. The saving is asserted by
+**counting syscalls, never by timing**, for `test_inbox_listing`'s reason. The fixture
+covers the `../entities/../entities/` shape explicitly, since that is the path form the
+soundness argument turns on.
+
+**Not deferrable, which is why this had to be the fix.** The two MCP write routes answer
+before linking because the write is already durable and the link pass only costs LINKS.
+A merge's repointing is not link polish, it is correctness: the loser is deleted at the
+end of that loop, so answering first and repointing later would leave a window of links
+dangling at a page that no longer exists.
+
+**`test_mutation_anchors` earned its keep a third time in one session**, in 50ms: hoisting
+`loser.resolve()` out of the callback moved `merge: generated pages are not repointed`'s
+anchor, which would otherwise have gone unverified until somebody ran the full sweep to the
+end. *An anchor is a dependency on a spelling.*
+
 **`api.curate_key` is a third tier, justified by blast radius rather than by taste.**
 Everything in the write tier touches ONE page and is revertable from that page's history.
 `rename_page` rewrites every inbound link across the whole wiki — hundreds of pages, plus

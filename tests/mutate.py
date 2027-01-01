@@ -881,11 +881,21 @@ MUTATIONS = [
      # article sits unwikified in the reading list.
      '    ingested = "1" if (args.get("ingested") or _derived) else "0"',
      '    ingested = "1" if args.get("ingested") else "0"'),
+    # The repoint prefilter cannot be mutation-tested for its PRESENCE — removing it
+    # makes merge_page and rename_page slower and not wrong. What these two mutate is its
+    # CORRECTNESS, as the realistic copy-paste bug: prefiltering on the wrong page's name.
+    # A prefilter that is too aggressive leaves a link to a DELETED page.
+    ("merge: the repoint prefilter tests the LOSER's filename",
+     "    _loser_name = loser.name.lower()",
+     "    _loser_name = surv.name.lower()"),
+    ("rename: the repoint prefilter tests the SOURCE's filename",
+     "    _src_name = src.name.lower()",
+     "    _src_name = dst.name.lower()"),
     ("merge: generated pages are not repointed",
      # Patching index.md is undone by the rebuild seconds later; patching log.md
      # rewrites what the log says happened, and neither can be reverted.
-     '        if f.resolve() == loser.resolve() or is_generated_page(f):',
-     '        if f.resolve() == loser.resolve():'),
+     '        if f.resolve() == _loser_resolved or is_generated_page(f):',
+     '        if f.resolve() == _loser_resolved:'),
     ("rename: generated pages are not repointed",
      # The logic moved into agent.rename_page, which is the whole reason a route and a
      # unit test can reach it — so the anchor moved with it.
