@@ -4434,11 +4434,22 @@ passed trivially, and the suite went from green to eleven failures with no edit 
 `git diff` on the tool files before committing is the check that catches it — the residue
 is always a one-line change you did not write.
 
-`rename_page.py` is the one maintenance tool whose logic is not in `agent.py`, so nothing
-in-process can reach it — which is exactly how its copy of the generated-pages bug went
-uncovered while `merge_page`'s was caught. `tests/test_rename_page_cli.py` runs the real
-script against a `tools/` copied into a temp directory, since `REPO_ROOT` comes from the
-script's own location. Worth moving into `agent.py` like the others.
+**`rename_page.py`'s logic now lives in `agent.rename_page`** — this entry used to say it
+did not, and to recommend moving it, long after the curate tier had done exactly that. The
+claim it made was the reason: nothing in-process could reach the script, which is how its
+copy of the generated-pages bug went uncovered while `merge_page`'s was caught. That is
+fixed; the script is a thin CLI.
+
+What remains true is the FIXTURE, and why it is shaped the way it is.
+`tests/test_rename_page_cli.py` runs the real script against a `tools/` copied into a temp
+directory, since `REPO_ROOT` comes from the script's own location — so `import agent` in
+the test reaches the repository's module and not the copy the subprocess runs. **A spy
+planted there observes nothing and passes on any code at all**, which is recorded in the
+curate-tier entry above; the behavioural half has to go through the real CLI, and only the
+structural claim is checkable in-process.
+
+*Left stale, an entry like this costs twice: the next reader either redoes finished work or
+stops trusting the file.* This one was found by asking what else needed doing.
 
 **`deploy.sh` stamps `.version` into the jail** (`git log -1`, written after the rsync)
 and `serve.py` logs it at startup — `Lobotomy starting — version: <sha> <date> <subject>`.
