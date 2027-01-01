@@ -707,6 +707,24 @@ MUTATIONS = [
     ("lookup rows: a table header is not a name",
      '                if _norm_heading(cells[0]) in ("name", "entity", "concept", "names",',
      '                if False and _norm_heading(cells[0]) in ("name", "entity", "concept", "names",'),
+    ("clear-tag: only a UTILITY tag may be cleared by a tool",
+     "    if not is_utility_tag(tag):", "    if False:"),
+    ("clear-tag: the tag may not outlive the body marker",
+     "    marker = _CARRY_TODO_RE.search(content)", "    marker = None"),
+    ("clear-tag: an immutable page is refused",
+     '''    why = immutable_page_reason(p)
+    if why:
+        out["error"] = why
+        return out
+
+    content = p.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^tags:.*$", content, re.MULTILINE)''',
+     '''    content = p.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^tags:.*$", content, re.MULTILINE)'''),
+    ("clear-tag: the route is reachable from the tool dispatch",
+     '        r = client.post("/api/mcp/clear-tag", path=args.get("path", ""),\n'
+     '                        tag=args.get("tag", ""))',
+     '        r = {"cleared": True}', "tools/mcp_server.py"),
     ("lookup lists: the lowercase ratio is per SECTION, not pooled",
      "        for _sec, _secrows in lookup_list_sections(body):\n"
      "            _alpha = [r for r in _secrows if any(c.isalpha() for c in r)]",

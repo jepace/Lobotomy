@@ -2354,6 +2354,51 @@ to forget. `LOBOTOMY.md` tells the model never to invent, copy or **remove** one
 somebody's worklist — and the schema needs that line precisely because the tag is absent
 from the vocabulary, so the only way the model meets one is on a page it is already editing.
 
+**A `--carry` merge declared a temporary state that could not be undeclared**
+(`clear_utility_tag`, `/api/mcp/clear-tag`). Reported by a curation client that had
+finished the work and could not record it: *"6 pages still carry the _todo tag even though
+their text is clean: Tariffs (51k), Midterm Elections (61k), Trade War (40k), Data Centers
+(36k)… On the other 16, I cleared the tag by rewriting the whole page. These six are too
+big for that, and the server can only change the tag through a whole-page rewrite."*
+
+**This file's ratchet shape once more, in the metadata.** The marker's whole justification
+above is that it is *"a declared, listable, temporary state"* — and temporary means there
+is an exit. A 61,000-character page's exit was a 61,000-character write, whose autolink
+pass is exactly what `cite_sources` exists to avoid. So the biggest pages, which are
+precisely the ones a `--carry` merge lands on, kept the tag for ever, and **the listing the
+tag exists to produce filled with pages that were already done** — which makes the feature
+worse than useless at the size it was built for.
+
+`cite_sources`' shape exactly: the body is never touched, only the `tags:` line, so the
+cost is one read and one write whatever the page's size and nothing is re-linked. Write
+tier, by that tier's own test — it touches ONE page and is revertable from that page's
+history.
+
+**Utility tags only, and the asymmetry is the design rather than a restriction.** A subject
+tag is content — it says what the page is about — so removing one is a page edit and belongs
+to `write_page`, the same argument that makes `cite_sources` additive. A utility tag is
+machinery: `_UTILITY_TAG_PREFIX` already namespaces it, it is already hidden from
+`orientation_message`'s vocabulary, and **it was set by a TOOL rather than written by a
+judgement**, so clearing it is that tool's exit. The namespace pays off a second time — the
+next utility tag is clearable the day it is named, with no code.
+
+**Clearing the tag while the body marker is still there is REFUSED, and that is the guard
+worth keeping.** The tag is how these pages are FOUND: drop it with the
+`**TODO — merged from …**` line still in the prose and the page becomes unlistable while
+still carrying visible damage — strictly worse than the state being fixed. The refusal
+quotes the marker and names `replace_passage`, and a test follows it and asserts it
+succeeds, which is the only version of that assertion that proves the move is reachable. It
+is also what `_CARRY_TODO_RE` was compiled for: that pattern had been defined and used
+**nowhere** since it was written.
+
+**The second half of the request was declined, and the reasoning is already on record**:
+*"merge_pages folding the loser's summary into the survivor's itself, rather than leaving a
+TODO marker."* `merge_page` is pure Python with no LLM, and mechanically appending one
+summary to another **is** the accretion `_accreted_dated_sentences` refuses — the entry
+above records that refusing the carry outright was the wrong call and that marking it was
+the right one, for exactly this reason. The marker is the handoff to a judgement, and what
+was missing was not the fold but the sign-off.
+
 **The entity/concept split cannot be trusted, so three things stopped depending on it**
 (`_DIR_PAGE_TYPE`, `section_inventory.TEMPLATE`, `bleeding_titles._is_bleed`). Asked after
 working out what the split actually costs: *"I can't trust that the distinction between the

@@ -176,7 +176,7 @@ class TierTest(_Base):
     # cite_sources and which_source are read/write-tier: which_source is read-only,
     # and cite_sources touches one page and is revertable from its own history.
     WRITE_TIER = {"read_page", "search_wiki", "page_report", "replace_passage",
-                  "cite_sources", "which_source",
+                  "cite_sources", "clear_utility_tag", "which_source",
                   "write_page"}
     # create_page joined the curate tier so an oversized page can be SPLIT: write_page
     # only replaces a page that exists. It is curate rather than write because a
@@ -236,7 +236,7 @@ class TierTest(_Base):
         # This used to be `assertIn(write.strip(), curate)` — a literal containment that
         # held while the curate prologue was the write one with text appended. The version
         # stamp is deliberately PER TIER (it names how many tools this credential is
-        # offered, 7 against 11), so the two now differ in their first line and containment
+        # offered, 8 against 12), so the two now differ in their first line and containment
         # is false while the property it stood for is intact. **The letter changed; the
         # intent did not** — so the shared prose is what is compared, which is what the
         # assertion was always reaching for.
@@ -519,9 +519,9 @@ class LogLineTest(_Base):
 
     def test_tools_list_reports_how_many_it_offered(self):
         """Which is the one number that says whether the tier came out right."""
-        self.assertIn("11 tools", self._line({"jsonrpc": "2.0", "id": 1,
+        self.assertIn("12 tools", self._line({"jsonrpc": "2.0", "id": 1,
                                              "method": "tools/list"}, key=CURATE_KEY))
-        self.assertIn("7 tools", self._line({"jsonrpc": "2.0", "id": 1,
+        self.assertIn("8 tools", self._line({"jsonrpc": "2.0", "id": 1,
                                              "method": "tools/list"}, key=WRITE_KEY))
 
     def test_initialize_carries_the_transport_headers_and_others_do_not(self):
@@ -704,11 +704,11 @@ class VersionHandshakeTest(_Base):
                              "params": {}}, key=CURATE_KEY)
         instr = body["result"]["instructions"]
         self.assertIn(self.serve.deployed_version_cached(), instr)
-        self.assertIn("11 tools", instr)
+        self.assertIn("12 tools", instr)
 
     def test_the_count_in_the_stamp_matches_what_is_advertised(self):
         """Two numbers from one handshake that disagreed would be worse than neither."""
-        for key, n in ((CURATE_KEY, 11), (WRITE_KEY, 7)):
+        for key, n in ((CURATE_KEY, 12), (WRITE_KEY, 8)):
             with self.subTest(key=key):
                 _, init = self.rpc({"jsonrpc": "2.0", "id": 4, "method": "initialize",
                                     "params": {}}, key=key)

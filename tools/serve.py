@@ -198,6 +198,7 @@ from agent import (
                    # these three — a compiled regex and two constant tables, none of them
                    # a path the test harness rebinds.
                    ensure_h1, _SLUG_RE, _RENAME_DIR_TYPE, which_source, cite_sources,
+                   clear_utility_tag, _TODO_TAG,
                    rename_page as agent_rename_page,
                    merge_page as agent_merge_page)
 
@@ -3639,6 +3640,30 @@ def api_mcp_cite():
         return {"error": "sources must be a non-empty list of wiki/sources/... paths",
                 "code": "BAD_SOURCES"}, 400
     r = cite_sources(rel, srcs)
+    return (r, 400) if r.get("error") else r
+
+
+@app.route("/api/mcp/clear-tag", methods=["POST"])
+def api_mcp_clear_tag():
+    """Drop a utility tag from a page's frontmatter. Touches ONE page and is revertable
+    from that page's own history, so the WRITE tier by this file's own test — the same
+    place `cite_sources` sits, and for the same reason.
+
+    Reported by a curation client that had finished the work and could not record it:
+    *"6 pages still carry the _todo tag even though their text is clean… These six are too
+    big for that, and the server can only change the tag through a whole-page rewrite."*
+    """
+    ok, err = _api_auth("mcp_key")
+    if not ok:
+        return err
+    data = request.get_json(silent=True) or {}
+    rel, perr = _mcp_path(data.get("path", ""))
+    if perr:
+        return perr, 400
+    tag = data.get("tag") or _TODO_TAG
+    if not isinstance(tag, str):
+        return {"error": "tag must be a string", "code": "BAD_TAG"}, 400
+    r = clear_utility_tag(rel, tag)
     return (r, 400) if r.get("error") else r
 
 

@@ -5996,6 +5996,89 @@ def is_utility_tag(tag: str) -> bool:
     return norm_tag(tag).startswith(_UTILITY_TAG_PREFIX)
 
 
+def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
+    """Remove a utility tag from a page's frontmatter, without rewriting the page.
+
+    **`merge_page --carry` declares a temporary state and nothing could undeclare it at the
+    sizes where it most applies.** Reported by a curation client finishing a cleanup: *"6
+    pages still carry the _todo tag even though their text is clean: Tariffs (51k), Midterm
+    Elections (61k), Trade War (40k), Data Centers (36k)… On the other 16, I cleared the tag
+    by rewriting the whole page. These six are too big for that, and the server can only
+    change the tag through a whole-page rewrite."*
+
+    That is this file's ratchet shape once more, in the metadata: the marker's whole
+    justification is that it is *"a declared, listable, temporary state"*, and temporary
+    means there is an exit. A 61,000-character page's exit was a 61,000-character write
+    whose autolink pass is the thing `cite_sources` exists to avoid — so in practice the
+    biggest pages, which are exactly the ones a `--carry` merge lands on, kept the tag for
+    ever and the listing the tag exists to produce filled with pages that are already done.
+
+    `cite_sources`' shape exactly: the body is never touched, only the `tags:` line, so the
+    cost is one read and one write regardless of page size and nothing is re-linked.
+
+    **Utility tags only, and that asymmetry is the design rather than a restriction.** A
+    subject tag is content — it says what the page is about — so removing one is a page edit
+    and belongs to `write_page`, the same argument that makes `cite_sources` additive. A
+    utility tag is machinery: `_UTILITY_TAG_PREFIX` already namespaces it, it is already
+    hidden from `orientation_message`'s vocabulary, and it was set by a TOOL rather than
+    written by a judgement. Clearing it is that tool's exit. The namespace pays off again —
+    the next utility tag is clearable the day it is named, with no code.
+
+    **Clearing the tag while the body marker is still there is REFUSED**, because the tag is
+    how these pages are found. Drop it with the `**TODO — merged from …**` line still in the
+    prose and the page becomes unlistable while still carrying visible damage — strictly
+    worse than the state being fixed, and the one outcome this must not produce. The refusal
+    names `replace_passage`, which is the call that works (principle 4), and it is what
+    `_CARRY_TODO_RE` was compiled for.
+    """
+    out = {"path": path, "tag": norm_tag(tag), "cleared": False}
+    if not is_utility_tag(tag):
+        out["error"] = (
+            f"{norm_tag(tag)!r} is not a utility tag. Only tags beginning "
+            f"{_UTILITY_TAG_PREFIX!r} are machinery a tool set and a tool may clear; a "
+            f"subject tag says what the page is about, so removing one is a page edit — "
+            f"use write_page.")
+        return out
+
+    p = REPO_ROOT / path
+    if not p.is_file():
+        out["error"] = f"no page at {path}"
+        return out
+    why = immutable_page_reason(p)
+    if why:
+        out["error"] = why
+        return out
+
+    content = p.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^tags:.*$", content, re.MULTILINE)
+    tags = parse_tags_line(m.group(0)) if m else []
+    out["tags"] = tags
+    if out["tag"] not in tags:
+        out["why"] = f"the page does not carry {out['tag']!r}"
+        return out
+
+    marker = _CARRY_TODO_RE.search(content)
+    if marker:
+        out["error"] = (
+            f"{p.name} still carries the carried-summary marker in its body:\n"
+            f"  {marker.group(0)}\n"
+            f"The tag is how this page is found, so clearing it now would make the page "
+            f"unlistable while the damage is still visible in the prose. Fold that material "
+            f"into the summary above it and remove the marker line first — "
+            f"replace_passage(path={path!r}, old_text=<the marker line and the text under "
+            f"it>, new_text=<the rewritten summary>) — then clear the tag.")
+        return out
+
+    remaining = [t for t in tags if t != out["tag"]]
+    new = _set_fm_field(content, "tags", render_tags_line(remaining))
+    with write_reason("tag"):
+        _atomic_write(p, new)
+    out["cleared"] = True
+    out["tags"] = remaining
+    out["revert"] = f"/wiki/{p.resolve().relative_to(WIKI_DIR.resolve()).as_posix()}/history"
+    return out
+
+
 def _carry_todo_line(loser_rel: str) -> str:
     """The visible marker a carried summary gets.
 

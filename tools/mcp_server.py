@@ -455,6 +455,28 @@ TOOLS = TOOLS + [
         },
     },
     {
+        "name": "clear_utility_tag",
+        "description": (
+            "Remove a utility tag (one beginning '_', such as _todo) from a page's tags: "
+            "frontmatter WITHOUT re-emitting the page — one read and one write whatever "
+            "the page's size. This is how a page a merge marked '_todo' is signed off once "
+            "its summary has been rewritten: on a large page a whole-page write is the "
+            "thing that times out, so the tag used to be unclearable on exactly the pages "
+            "a carried merge lands on. Subject tags are not clearable here — one says what "
+            "the page is about, so removing it is a page edit. REFUSED while the "
+            "'**TODO — merged from …**' marker is still in the body, because the tag is how "
+            "the page is found: remove that line with replace_passage first."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "wiki-relative page path"},
+                "tag": {"type": "string",
+                        "description": "the utility tag to remove; defaults to _todo"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
         "name": "which_source",
         "description": (
             "Which source a passage on a page came from, for citing it on a page you have "
@@ -593,7 +615,7 @@ TOOLS = TOOLS + WRITE_TOOLS
 #: `tool_arg_preview`'s own lesson, which is why `§` and `->` are positional here.
 _PREVIEW_ARGS = ("path", "section", "query", "loser", "survivor", "new_path", "title", "new_title",
                  "passage", "sources",
-                 "offset", "match", "limit", "dry_run", "carry", "acknowledge_shrink")
+                 "offset", "match", "limit", "tag", "dry_run", "carry", "acknowledge_shrink")
 
 #: Arguments reported as a SIZE and never as text. `content` is a whole page and
 #: `old_text`/`new_text` are passages — logging them would put the thing being written
@@ -835,6 +857,10 @@ def call_tool(client: Client, name: str, args: dict) -> str:
     if name == "cite_sources":
         r = client.post("/api/mcp/cite", path=args.get("path", ""),
                         sources=args.get("sources") or [])
+        return json.dumps(r, indent=1, default=str)
+    if name == "clear_utility_tag":
+        r = client.post("/api/mcp/clear-tag", path=args.get("path", ""),
+                        tag=args.get("tag", ""))
         return json.dumps(r, indent=1, default=str)
     if name == "which_source":
         r = client.get("/api/mcp/which-source", path=args.get("path", ""),

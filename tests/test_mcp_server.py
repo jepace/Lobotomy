@@ -399,7 +399,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual({t["name"] for t in replies[1]["result"]["tools"]},
                          {"read_page", "search_wiki", "page_report",
                           "replace_passage", "write_page",
-                          "cite_sources", "which_source"})
+                          "cite_sources", "clear_utility_tag", "which_source"})
         self.assertIn("He is a politician.",
                       replies[2]["result"]["content"][0]["text"])
 
@@ -807,6 +807,7 @@ class NoSecondWriterTest(unittest.TestCase):
                                     "old_text": "a", "new_text": "b"},
                 "write_page": {"path": "wiki/entities/x.md", "content": "x"},
                 "which_source": {"path": "wiki/entities/x.md", "passage": "A sentence."},
+                "clear_utility_tag": {"path": "wiki/entities/x.md", "tag": "_todo"},
                 "cite_sources": {"path": "wiki/entities/x.md",
                                  "sources": ["wiki/sources/a-2026-b.md"]}}
         self.assertEqual(set(args), {t["name"] for t in mcp_server.TOOLS},
@@ -837,7 +838,7 @@ class NoSecondWriterTest(unittest.TestCase):
         names = {t["name"] for t in mcp_server.TOOLS}
         self.assertEqual(names, {"read_page", "search_wiki", "page_report",
                                  "replace_passage", "write_page",
-                                 "cite_sources", "which_source"})
+                                 "cite_sources", "clear_utility_tag", "which_source"})
         for ingest_only in ("create_file", "update_file", "update_section",
                             "append_section", "add_timeline_entry", "done",
                             "merge_page", "rename_page", "lookup_titles"):
@@ -1482,7 +1483,7 @@ class CurateToolGatingTest(unittest.TestCase):
             mcp_server.Client("https://x.example", "k", curate_key="c"))}
         self.assertEqual(names, {"read_page", "search_wiki", "page_report",
                                  "replace_passage", "write_page",
-                                 "cite_sources", "which_source",
+                                 "cite_sources", "clear_utility_tag", "which_source",
                                  "find_duplicate_pages", "merge_pages", "rename_page",
                              "create_page"})
 
