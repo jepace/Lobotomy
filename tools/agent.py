@@ -268,6 +268,20 @@ def _set_fm_field(content: str, field: str, line: str) -> str:
     return content[:at] + line + "\n" + content[at:]
 
 
+def _drop_fm_field(content: str, field: str) -> str:
+    """Remove one frontmatter field's line. `_set_fm_field`'s inverse, and scoped to the
+    frontmatter block for the reason that one inserts relative to it: a `todo:` written in
+    the BODY is prose a page might legitimately contain, and deleting a line out of someone's
+    text is not what a metadata edit may do."""
+    import re
+    m = re.match(r"^---\s*\n(.*?\n)(---\s*\n)", content, re.DOTALL)
+    if not m:
+        return content
+    fm = re.sub(r"^" + re.escape(field) + r":.*\n", "", m.group(1),
+                count=1, flags=re.MULTILINE)
+    return content[:m.start(1)] + fm + content[m.end(1):]
+
+
 def _normalize_capture_url(url: str) -> str:
     """Unwrap a browser reader-mode URL to the real article URL.
 
@@ -6071,6 +6085,31 @@ def clear_utility_tag(path: str, tag: str = _TODO_TAG) -> dict:
 
     remaining = [t for t in tags if t != out["tag"]]
     new = _set_fm_field(content, "tags", render_tags_line(remaining))
+
+    # **`--carry` writes TWO markers and clearing one of them is half a fix.** The tag and
+    # the `todo:` field are written together by the same block, and this file's own
+    # documented way to list these pages is `grep -rl '^todo:'` — so a page signed off by
+    # dropping the tag alone stays on that list for ever, which is the same unlistable /
+    # still-listed split the body-marker guard above exists to prevent, one field along.
+    # Found by asking which OTHER fields have this shape, rather than by a report.
+    #
+    # **Only the carry marker's own value is removed.** A `todo:` somebody wrote by hand
+    # says something this tool cannot read, and deleting a person's note while signing off
+    # a tool's is how a metadata edit loses work — so a different value is kept and
+    # REPORTED, since the tag clearing is legitimate either way.
+    if out["tag"] == _TODO_TAG:
+        _m = re.search(r"^todo:[ \t]*(.*)$", content, re.MULTILINE)
+        if _m:
+            if fm_scalar(_m.group(1)) == _CARRY_TODO_FM:
+                new = _drop_fm_field(new, "todo")
+                out["todo_cleared"] = _CARRY_TODO_FM
+            else:
+                out["todo_kept"] = fm_scalar(_m.group(1))
+                out["note"] = (
+                    f"the todo: field says {out['todo_kept']!r}, which this tool did not "
+                    f"write, so it was left — `grep -rl '^todo:'` will still list this "
+                    f"page until that work is done and the field removed.")
+
     with write_reason("tag"):
         _atomic_write(p, new)
     out["cleared"] = True

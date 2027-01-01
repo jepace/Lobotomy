@@ -707,6 +707,20 @@ MUTATIONS = [
     ("lookup rows: a table header is not a name",
      '                if _norm_heading(cells[0]) in ("name", "entity", "concept", "names",',
      '                if False and _norm_heading(cells[0]) in ("name", "entity", "concept", "names",'),
+    ("clear-tag: the todo: FIELD goes with the tag, not just the tag",
+     '                new = _drop_fm_field(new, "todo")',
+     '                pass'),
+    ("clear-tag: a hand-written todo: is kept, not deleted",
+     "            if fm_scalar(_m.group(1)) == _CARRY_TODO_FM:", "            if True:"),
+    ("clear-tag: dropping a field is scoped to the frontmatter block",
+     '''    m = re.match(r"^---\\s*\\n(.*?\\n)(---\\s*\\n)", content, re.DOTALL)
+    if not m:
+        return content
+    fm = re.sub(r"^" + re.escape(field) + r":.*\\n", "", m.group(1),
+                count=1, flags=re.MULTILINE)
+    return content[:m.start(1)] + fm + content[m.end(1):]''',
+     '''    return re.sub(r"^" + re.escape(field) + r":.*\\n", "", content,
+                  count=1, flags=re.MULTILINE)'''),
     ("clear-tag: only a UTILITY tag may be cleared by a tool",
      "    if not is_utility_tag(tag):", "    if False:"),
     ("clear-tag: the tag may not outlive the body marker",

@@ -2391,6 +2391,45 @@ succeeds, which is the only version of that assertion that proves the move is re
 is also what `_CARRY_TODO_RE` was compiled for: that pattern had been defined and used
 **nowhere** since it was written.
 
+**And that shipped as HALF a fix, found by asking which other fields have the same shape**
+(`_drop_fm_field`). `--carry` writes **two** markers — the `_todo` tag and
+`todo: "merge: summary needs rewriting"` — in the same block, and this file's own documented
+way to list these pages is `grep -rl '^todo:'`. So clearing the tag alone left every
+signed-off page on that list for ever: the same still-listed / unlistable split the
+body-marker guard exists to prevent, one field along, and verified on the live
+`concepts/tariffs.md`, which carries both. **A state written in two places is cleared in two
+places or not at all.**
+
+**Only the carry marker's own value is removed.** A `todo:` somebody wrote by hand says
+something this tool cannot read, and deleting a person's note while signing off a tool's is
+how a metadata edit loses work — so a different value is KEPT and reported, naming the grep
+that will still list the page. And `_drop_fm_field` is scoped to the frontmatter block for
+the reason `_set_fm_field` inserts relative to it: a `todo:` in the BODY is prose a page may
+legitimately contain.
+
+**The field surface was swept rather than spot-checked, and three more have no exit.**
+Measured against every frontmatter field — `title`, `type`, `tags`, `created`, `updated`,
+`sources`, `url`, `raw_source`, `aliases`, `no_autolink`, `deprecated`, `todo` — asking
+which can be changed without a whole-page rewrite:
+
+    tags        utility tags: clear_utility_tag      subject tags: page edit, by design
+    sources     cite_sources (additive)              un-citing: page edit, by design
+    title       rename_page (curate)                 ok
+    type        healed from the directory            ok
+    created/updated/url/raw_source                   system-managed, no client need
+    todo        FIXED HERE                           was: whole-page rewrite only
+    aliases     merge_page folds them IN, additively NO removal anywhere
+    no_autolink nothing writes it at all             NO exit
+    deprecated  nothing writes it at all             NO exit
+
+**The last three are the same ratchet and are stated rather than fixed here.** They matter
+because the remedies this file already documents run through them: a bleeding common-word
+title's honest setting is a disambiguated title **plus `no_autolink: true`**, which
+`bleeding_titles.py` reports and cannot apply; and a bad alias produces WRONG links rather
+than missing ones, which is the worse failure — a curation client removed one by hand
+during the live cleanup. On a page past the practical rewrite size the repair each of those
+names is unreachable, which is the same sentence as the `_todo` entry above.
+
 **The second half of the request was declined, and the reasoning is already on record**:
 *"merge_pages folding the loser's summary into the survivor's itself, rather than leaving a
 TODO marker."* `merge_page` is pure Python with no LLM, and mechanically appending one

@@ -202,6 +202,81 @@ class MarkerGuardTest(_Base):
         self.assertTrue(r["cleared"], r)
 
 
+class BothMarkersTest(_Base):
+    """`--carry` writes TWO markers, and clearing one of them is half a fix.
+
+    Found by asking which OTHER fields have this shape rather than by a report: the tag and
+    the `todo:` field are written by the same block, and this project's documented way to
+    list these pages is `grep -rl '^todo:'` — so dropping the tag alone leaves the page on
+    that list for ever. The same still-listed / unlistable split the body-marker guard
+    exists to prevent, one field along.
+    """
+
+    def carried(self, rel="entities/midterms.md", todo=agent._CARRY_TODO_FM):
+        p = self.page(rel, title="Midterm Elections", tags=["trade", "_todo"])
+        agent._atomic_write(p, agent._set_fm_field(
+            p.read_text(encoding="utf-8"), "todo", f'todo: "{todo}"'))
+        return p
+
+    def frontmatter(self, rel="entities/midterms.md"):
+        return (self.w.wiki / rel).read_text(encoding="utf-8").split("---")[1]
+
+    def test_the_todo_field_goes_with_the_tag(self):
+        self.carried()
+        r = agent.clear_utility_tag("wiki/entities/midterms.md")
+        self.assertTrue(r["cleared"], r)
+        self.assertNotIn("todo:", self.frontmatter())
+
+    def test_the_result_says_the_field_was_cleared(self):
+        self.carried()
+        r = agent.clear_utility_tag("wiki/entities/midterms.md")
+        self.assertEqual(r.get("todo_cleared"), agent._CARRY_TODO_FM)
+
+    def test_the_page_leaves_the_grep_listing(self):
+        """The actual property: `grep -rl '^todo:'` is how these pages are found."""
+        self.carried()
+        agent.clear_utility_tag("wiki/entities/midterms.md")
+        text = (self.w.wiki / "entities/midterms.md").read_text(encoding="utf-8")
+        self.assertFalse([l for l in text.splitlines() if l.startswith("todo:")])
+
+    def test_a_hand_written_todo_is_kept(self):
+        """Deleting a person's note while signing off a tool's is how a metadata edit
+        loses work, so a value this tool did not write survives."""
+        self.carried(todo="fix the 2024 dates")
+        r = agent.clear_utility_tag("wiki/entities/midterms.md")
+        self.assertTrue(r["cleared"], r)
+        self.assertIn("todo:", self.frontmatter())
+        self.assertEqual(r.get("todo_kept"), "fix the 2024 dates")
+
+    def test_a_kept_todo_is_reported_not_silent(self):
+        """A field left behind that nothing mentions is the half-fix again."""
+        self.carried(todo="fix the 2024 dates")
+        r = agent.clear_utility_tag("wiki/entities/midterms.md")
+        self.assertIn("grep", r["note"])
+
+    def test_the_tag_is_still_cleared_when_the_field_is_kept(self):
+        self.carried(todo="fix the 2024 dates")
+        agent.clear_utility_tag("wiki/entities/midterms.md")
+        self.assertEqual(self.tags_of("entities/midterms.md"), ["trade"])
+
+    def test_a_todo_in_the_BODY_is_prose_and_is_never_touched(self):
+        """`_drop_fm_field` is scoped to the frontmatter block: deleting a line out of
+        someone's text is not what a metadata edit may do."""
+        self.page("entities/prose.md", title="Prose", tags=["_todo"],
+                  body="## Overview\n\ntodo: this word appears in the text.\n")
+        agent.clear_utility_tag("wiki/entities/prose.md")
+        self.assertIn("todo: this word appears",
+                      (self.w.wiki / "entities/prose.md").read_text(encoding="utf-8"))
+
+    def test_another_utility_tag_does_not_touch_the_todo_field(self):
+        """Only `_todo` owns that field; clearing `_review` must leave it alone."""
+        p = self.page("entities/rev.md", title="Rev", tags=["_review", "_todo"])
+        agent._atomic_write(p, agent._set_fm_field(
+            p.read_text(encoding="utf-8"), "todo", f'todo: "{agent._CARRY_TODO_FM}"'))
+        agent.clear_utility_tag("wiki/entities/rev.md", "_review")
+        self.assertIn("todo:", self.frontmatter("entities/rev.md"))
+
+
 class RouteTest(_Base):
     def post(self, path="wiki/entities/tariffs.md", key=WRITE_KEY, **extra):
         body = {"path": path}
