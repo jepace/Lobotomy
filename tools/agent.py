@@ -8000,7 +8000,7 @@ def _build_title_map() -> list[tuple[str, str]]:
     memory rather than on disk.
     """
     import re
-    global _title_map_cache, _title_regex_cache, _title_tokens_cache, _title_map_built_at, _vetted_mtimes, _no_autolink_titles
+    global _title_map_cache, _title_regex_cache, _title_tokens_cache, _title_map_built_at, _vetted_mtimes, _no_autolink_titles, _lookup_canon_cache
     if _title_map_cache is not None:
         # Inside an explicit single-writer sweep the scan is pure waste: every write the
         # sweep makes goes through _atomic_write, which vets its own mtime and invalidates
@@ -8116,6 +8116,12 @@ def _build_title_map() -> list[tuple[str, str]]:
                               if k in _surviving}
     if _title_tokens_cache:
         _title_tokens_cache = {k: v for k, v in _title_tokens_cache.items()
+                               if k in _surviving}
+    if _lookup_canon_cache:
+        # Same argument as the two above: a pure function of the title STRING, so an entry
+        # for a surviving title stays valid, and pruning is what stops a rename growing
+        # these without bound.
+        _lookup_canon_cache = {k: v for k, v in _lookup_canon_cache.items()
                                if k in _surviving}
     log.debug("built title map with %d entries", len(raw))
     return _title_map_cache
@@ -8773,6 +8779,215 @@ def _lookup_titles(args: dict) -> str:
 
 
 _partial = __import__("functools").partial
+
+
+# ---------------------------------------------------------------------------
+# Reading this wiki's names out of somebody else's text
+# ---------------------------------------------------------------------------
+
+#: How much of a submitted text is scanned. An email thread can run to megabytes and the
+#: interesting part is never at the end; scanning all of it would put an unbounded
+#: CPU-bound loop behind an unauthenticated-by-session route.
+_LOOKUP_TEXT_LIMIT = 16_000
+_LOOKUP_DEFAULT_LIMIT = 25
+#: A ceiling on how many titles are CONFIRMED with the real regex. The token prefilter
+#: normally leaves tens of candidates for a short text, so this only bites on a text that
+#: defeats it; it is reported rather than silently applied.
+_LOOKUP_MAX_CANDIDATES = 3_000
+
+#: Canonical form for the cheap phrase gate below. DERIVED from `_FLEX_GROUPS` rather than
+#: listed, so the next character family added to the matcher is covered here with no code —
+#: the same reason `_FLEX_FAMILIES` is generated.
+_LOOKUP_CANON_MAP = {ord(ch): g[0] for g in _FLEX_GROUPS for ch in g}
+#: A comma inside a title is optional in the text, so it comes off BOTH sides. Dropping it
+#: from the text is the direction `_FLEX_CHARS[","]` deliberately refuses — "Smith,
+#: Johnson" must not match a title "Smith Johnson" — and it is sound HERE and only here
+#: because this is a gate: a false positive is handed to the real regex, which refuses it.
+#: Only a false NEGATIVE could lose a match, and dropping the comma cannot cause one.
+_LOOKUP_CANON_MAP[ord(",")] = None
+_lookup_canon_cache: dict = {}
+
+
+def _lookup_canon(s: str) -> str:
+    r"""Fold a string to the form the phrase gate compares.
+
+    Whitespace is collapsed because `_title_alts` joins a title's words with `\s+`, so a
+    name may span a line break — and an email is hard-wrapped, which is exactly the text
+    this gate runs on. Without the collapse a gate looking for "donald trump" rejects a
+    line ending in "Donald" and the match is lost silently.
+    """
+    import re
+    return re.sub(r"\s+", " ",
+                  _fold_diacritics(s).lower().translate(_LOOKUP_CANON_MAP))
+
+
+
+def lookup_text(text: str, limit: int = _LOOKUP_DEFAULT_LIMIT) -> dict:
+    """Which pages of this wiki does an arbitrary piece of text mention?
+
+    Asked for as the interesting half of a Gmail sidebar: *"what do I already know about
+    the things in this email?"* Nothing else here answers that. `search_wiki` takes a query
+    somebody composed; this takes prose nobody wrote for the wiki — an email, a message, a
+    draft — and reports which pages it is ALREADY about.
+
+    **It reuses the autolinker's matching rather than reimplementing it, and that is the
+    whole design.** The one rule this file repeats more than any other is that two readers
+    of one thing drift: the lookup-list sections were read three ways and a lowercase list
+    was invisible to all of them, `_norm_heading` exists because two readers disagreed
+    about what a heading IS. "Does this name appear in this prose" is precisely the
+    question `_build_title_regex` answers, so it is asked there:
+
+    - The title map is the autolinker's own, sorted longest-first, so "Donald Trump" wins
+      over "Trump" for the same reason a link does.
+    - Aliases match, because they are in that map.
+    - `_esc_flex` comes free, so a curly apostrophe, an accented letter and an optional
+      comma all match exactly as they do when a link is written.
+    - **Group 1 comes free, and it matters more here than anywhere.** A mail body is full
+      of tracking URLs, and `_BARE_URL` consumes them before the title group is tried — so
+      a page called "Meta" is not reported because a link contained `/meta/`. A
+      hand-written matcher would have had that bug, and it is the same bug
+      `_MANGLED_URL_RE` exists to clean up after.
+
+    Three things are excluded, each for a reason the wiki already records:
+
+    - **`no_autolink` pages.** That flag means the title is also a common word and bleeds
+      onto ordinary prose. A lookup over an email is the bleeding problem in its purest
+      form, so the flag that declares it is honoured. (It stays in the map for
+      `lookup_titles`, which needs it to prevent duplicate pages — a different consumer
+      with the opposite need.)
+    - **`deprecated` pages**, which `_build_title_map` already leaves out.
+    - **A single-word title matched in lowercase.** `bleeding_titles.py`'s finding is that
+      the wiki reports on itself: a proper noun is written capitalised and a common noun is
+      not. "we need more power" must not return the Power page, while "Trump said" must
+      return Trump. A multi-word title needs no such test — "donald trump" in a hurried
+      email is unambiguous, and requiring a capital there would lose real matches.
+
+      *Stated limit:* a single-word title at the start of a sentence, or alone on a
+      headline line, is capitalised by position rather than by nature, so "Power outages
+      again" still matches. Narrowing that to mid-sentence capitals only, which is what
+      `bleeding_titles.py` does over a whole wiki, would drop a newsletter's headlines —
+      the commonest thing anybody will paste in here.
+
+    **The blurb is content, and that is the one thing this route exposes.** Titles, paths
+    and one descriptive line per match, via `first_desc_line` — the same line the index
+    and the hovercards show, hoisted for exactly this reason so three views cannot
+    describe a page three ways. It never returns a page's body. That is what makes a
+    narrow credential for it worth having: the answer is *which* pages are relevant, not
+    what they say.
+
+    Results are ordered by how often the text names a page, because the thing mentioned
+    five times is what the text is about, with the longer name breaking a tie.
+    """
+    import re
+    out = {"matches": [], "titles_checked": 0, "candidates": 0,
+           "text_chars": len(text or ""), "text_truncated": False,
+           "candidates_capped": False}
+    text = text or ""
+    if len(text) > _LOOKUP_TEXT_LIMIT:
+        text = text[:_LOOKUP_TEXT_LIMIT]
+        out["text_truncated"] = True
+    if not text.strip():
+        return out
+
+    title_map = _build_title_map()
+    out["titles_checked"] = len(title_map)
+    # The autolinker's body prefilter, one text instead of one page: a title whose \w+
+    # tokens are not all present cannot match, and the set test is far cheaper than
+    # compiling its pattern. Folded on both sides, or a title probing for `peter` is
+    # rejected by a text spelling the name `Peter` — the trap this file records twice.
+    body_tokens = set(re.findall(r"\w+", _fold_diacritics(text).lower()))
+    canon_text = _lookup_canon(text)
+
+    hits: dict = {}
+    for title, rel in title_map:
+        if title.lower() in _no_autolink_titles:
+            continue
+        needed = _title_tokens_cache.get(title)
+        if needed is None:
+            needed = frozenset(re.findall(r"\w+", _fold_diacritics(title).lower()))
+            _title_tokens_cache[title] = needed
+        if needed and not needed <= body_tokens:
+            continue
+        # **The phrase gate, and without it this endpoint is unusable.** Measured on a
+        # single-vocabulary fixture — titles and prose from one word list, which is the
+        # only fixture that reaches this code — a 300-word email left 1,411 of 1,411
+        # titles surviving the token prefilter, because a short text of shared vocabulary
+        # contains every token there is. Compiling a pattern per survivor cost **15s at
+        # 2,000 pages and 50s at 8,000**: `_title_alts` emits an alternative per contiguous
+        # word sub-span, so compilation is superlinear in the name's word count, and this
+        # file already records the same cost arriving from the other direction on small
+        # wiki pages.
+        #
+        # The token prefilter is the autolinker's BODY filter, and its weakness is exactly
+        # a short text; `_autolink`'s answer is a per-LINE gate, which has no meaning here.
+        # So the gate is the phrase itself: a title cannot match unless its words appear
+        # **in order** in the text, and on the canonical form that is a substring test with
+        # no regex at all. The real pattern then decides, so the gate only has to avoid
+        # false negatives.
+        #
+        # *Stated limit:* the canonical form carries no markdown, so a title one of whose
+        # words is already a link in the submitted text is not found. This route reads
+        # prose nobody wrote for the wiki, where that cannot arise; `_title_upgrade_re` is
+        # what handles it on a wiki page, and it is not this tool's job.
+        ct = _lookup_canon_cache.get(title)
+        if ct is None:
+            ct = _lookup_canon_cache[title] = _lookup_canon(title)
+        if ct and ct not in canon_text:
+            continue
+        out["candidates"] += 1
+        if out["candidates"] > _LOOKUP_MAX_CANDIDATES:
+            out["candidates_capped"] = True
+            break
+        one_word = len(needed) == 1
+        spans = []
+        for m in _build_title_regex(title).finditer(text):
+            # Group 2 is the title; group 1 is an existing link, a bare URL, a path or a
+            # code span, and a match there is deliberately not a mention.
+            hit = m.group(2)
+            if not hit:
+                continue
+            if one_word and not hit[:1].isupper():
+                continue
+            spans.append(m.span(2))
+        if not spans:
+            continue
+        cur = hits.get(rel)
+        if cur is None:
+            # The map is longest-first, so the first name to match a page is its longest.
+            hits[rel] = {"path": rel, "matched": title, "names": [title],
+                         "spans": spans}
+        else:
+            cur["names"].append(title)
+            cur["spans"].extend(spans)
+
+    # **A page's count is its distinct MENTIONS, not the sum of its names' matches.**
+    # Two names for one page nest — "Donald Trump" contains the alias "Trump" — so summing
+    # per-name counts reported three mentions for a text that names the page twice, and
+    # the count then decides the order. A span wholly inside another span of the same page
+    # is the same mention found again under a shorter name, which is the autolinker's own
+    # longest-first reasoning applied to counting instead of to linking.
+    for h in hits.values():
+        keep = sorted(set(h.pop("spans")), key=lambda sp: (sp[0], -sp[1]))
+        h["count"] = sum(1 for i, (a, b) in enumerate(keep)
+                         if not any(c <= a and b <= d for c, d in keep[:i]))
+    ranked = sorted(hits.values(),
+                    key=lambda h: (-h["count"], -len(h["matched"]), h["path"]))
+    for h in ranked[:max(0, int(limit or 0))]:
+        p = WIKI_DIR / h["path"]
+        title, blurb = h["matched"], ""
+        try:
+            body = p.read_text(encoding="utf-8", errors="replace")
+            t, _a, _n, _d = _parse_title_fields(body)
+            title = t or title
+            blurb = first_desc_line(body)
+        except OSError:
+            pass
+        h.update({"title": title, "blurb": blurb,
+                  "type": _DIR_PAGE_TYPE.get(Path(h["path"]).parts[0], ""),
+                  "url": "/wiki/" + h["path"].replace("\\", "/")})
+        out["matches"].append(h)
+    out["matches_total"] = len(ranked)
+    return out
 
 
 def _autolink(args: dict) -> str:

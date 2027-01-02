@@ -264,6 +264,34 @@
             tools appear.</div>
         </div>
 
+        <div class="card">
+          <h3>Lookup key</h3>
+          <div class="hint">For <code>POST /api/lookup</code>, which takes a piece of prose
+            — an email body, a message, a draft — and reports which pages of this wiki it
+            already mentions, with one descriptive line each.</div>
+          <div class="hint" style="margin-top:4px;"><strong>This is the narrowest
+            credential here.</strong> It returns page titles, paths and that one line, and
+            no page body at all — which is what makes it the right key to paste into
+            something you do not run yourself, such as a Gmail add-on's script properties.
+            The keys above would hand that script read access to the whole wiki.</div>
+          <div id="lookup-status" class="hint" style="margin-top:6px;">
+            {% if lookup_key %}Configured.{% else %}Not set — /api/lookup disabled.{% endif %}
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
+            <button class="toggle-btn" id="lookup-gen" onclick="mcpKey('generate','lookup_key')">
+              {{ 'Rotate lookup key' if lookup_key else 'Generate lookup key' }}</button>
+            {% if lookup_key %}
+            <button class="toggle-btn" id="lookup-revoke"
+                    onclick="mcpKey('revoke','lookup_key')">Revoke</button>
+            {% endif %}
+          </div>
+          <div id="lookup-msg" class="hint"></div>
+          <div class="bm-code" id="lookup-json" {% if not lookup_key %}style="display:none"{% endif %}>{{ 'Authorization: Bearer ' ~ (lookup_key or '') }}</div>
+          <div class="hint">Either key above also works on <code>/api/lookup</code>, since
+            both can already read every page — so you only need this one if you want the
+            narrow access on its own, and to be able to revoke it by itself.</div>
+        </div>
+
         {#- **This card used to tell you to save a file on "the machine running the
             client".** That is true of a stdio MCP server and useless if you are using
             Claude on a phone and a laptop app: an account-level connector is Anthropic's
@@ -376,14 +404,38 @@ function bearerLine(key) {
   return 'Authorization: Bearer ' + key;
 }
 
+// One table, not a boolean. `const curate = which === 'curate_key'` worked while there
+// were exactly two keys and resolved every OTHER name to the MCP key's own element ids —
+// so generating a lookup key would have overwritten the connector header with it and said
+// nothing. Each key names its own panel and its own bearer block, because `mcp_key`
+// renders two code blocks and the others render one: "one answer in one place", the shape
+// this file's own applyFilters() entry is about.
+const KEY_UI = {
+  mcp_key:    {pre: 'mcp',    label: 'MCP',      panel: 'mcp-config',  bearer: 'mcp-header',
+               revoked: 'Revoked — no key set.',
+               ok: 'Configured (from settings).',
+               note: 'New key generated. Copy it now — rotating again replaces it.'},
+  curate_key: {pre: 'curate', label: 'curation', panel: 'curate-json', bearer: 'curate-json',
+               revoked: 'Revoked — curation tools disabled.',
+               ok: 'Configured.',
+               note: 'Generated. Use this header instead to get the curation tools.'},
+  lookup_key: {pre: 'lookup', label: 'lookup',   panel: 'lookup-json', bearer: 'lookup-json',
+               revoked: 'Revoked — /api/lookup disabled.',
+               ok: 'Configured.',
+               note: 'Generated. Paste this header into whatever calls /api/lookup.'}
+};
+
 async function mcpKey(action, which) {
   which = which || 'mcp_key';
-  const curate = which === 'curate_key';
-  const pre = curate ? 'curate' : 'mcp';
+  const ui = KEY_UI[which];
+  // An unknown name does nothing rather than falling through to another key's DOM, which
+  // is the bug the table replaces.
+  if (!ui) return;
+  const pre = ui.pre;
   const btn = document.getElementById(pre + (action === 'revoke' ? '-revoke' : '-gen'));
   const msg = document.getElementById(pre + '-msg');
   if (action === 'revoke' &&
-      !confirm('Revoke the ' + (curate ? 'curation' : 'MCP') +
+      !confirm('Revoke the ' + ui.label +
                ' key? Any client using it stops working immediately.')) return;
   const was = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '…'; }
@@ -394,28 +446,24 @@ async function mcpKey(action, which) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action: action, key: which})
     });
+    const status = document.getElementById(pre + '-status');
     if (action === 'revoke') {
-      document.getElementById(pre + '-status').textContent =
-        curate ? 'Revoked — curation tools disabled.' : 'Revoked — no key set.';
-      document.getElementById(curate ? 'curate-json' : 'mcp-config').style.display = 'none';
+      if (status) status.textContent = ui.revoked;
+      document.getElementById(ui.panel).style.display = 'none';
       msg.textContent = 'Revoked.';
-    } else if (curate) {
-      document.getElementById('curate-status').textContent = 'Configured.';
-      const el = document.getElementById('curate-json');
-      el.textContent = bearerLine(data.key);
-      el.style.display = '';
-      msg.textContent = 'Generated. Use this header instead to get the curation tools.';
     } else {
-      document.getElementById('mcp-status').textContent = 'Configured (from settings).';
+      if (status) status.textContent = ui.ok;
+      document.getElementById(ui.bearer).textContent = bearerLine(data.key);
+      document.getElementById(ui.panel).style.display = '';
+      msg.textContent = ui.note;
+    }
+    if (action === 'generate' && which === 'mcp_key') {
       // The connector header is what almost everyone needs; the JSON file is the local
       // -client footnote. Both are rendered by Jinja on load, so both are updated here —
       // a key that appears in one block and not the other is a connector that silently
-      // keeps using the revoked one.
-      document.getElementById('mcp-header').textContent = bearerLine(data.key);
+      // keeps using the revoked one. The header itself is written above, from ui.bearer.
       document.getElementById('mcp-json').textContent = mcpConfigJson(
         {{ base_url | tojson }}, data.key, {{ mcp_default_budget | tojson }});
-      document.getElementById('mcp-config').style.display = '';
-      msg.textContent = 'New key generated. Copy it now — rotating again replaces it.';
     }
   } catch (e) {
     // Reported, never swallowed: a rotate that silently did nothing leaves you believing

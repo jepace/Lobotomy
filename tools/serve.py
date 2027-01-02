@@ -175,6 +175,7 @@ from config import (cfg_get, cfg_bool, cfg_int, validate_config,
                     cfg_all_providers, cfg_write_llm)
 from agent import (
     deferred_autolink,
+    lookup_text,
     _spawn_autolink, REPO_ROOT, WIKI_DIR, RAW_DIR, page_display_title, _H1_RE,
                    tool_arg_preview, parse_tool_args, _decode_stray_escapes,
                    fm_scalar, fm_quote, parse_tags_line, first_desc_line,
@@ -726,6 +727,7 @@ def settings_page():
     mcp_key_source = ("settings" if (settings or {}).get("api_mcp_key") is not None
                       else ("config.json" if mcp_key else ""))
     curate_key = _api_key("curate_key")
+    lookup_key = _api_key("lookup_key")
     base_url = cfg_get("server", "base_url", "http://localhost:8080").rstrip("/")
     active_provider = cfg_active_provider()
     all_providers   = cfg_all_providers()
@@ -737,6 +739,7 @@ def settings_page():
                            push_key=push_key,
                            mcp_key=mcp_key,
                            curate_key=curate_key,
+                           lookup_key=lookup_key,
                            mcp_key_source=mcp_key_source,
                            mcp_default_budget=mcp_server_default_budget(),
                            base_url=base_url,
@@ -776,7 +779,7 @@ def _mcp_module():
 
 #: Keys the settings page can mint. `push_key` is deliberately NOT here: it rides on a
 #: phone and in a bookmark, and rotating it silently breaks the share sheet.
-_SETTINGS_KEYS = ("mcp_key", "curate_key")
+_SETTINGS_KEYS = ("mcp_key", "curate_key", "lookup_key")
 
 
 @app.route("/settings/mcp-key", methods=["POST"])
@@ -3313,7 +3316,14 @@ def _api_key(key_name: str) -> str:
 #: `push_key` is deliberately absent: it rides on a phone and in a browser bookmark and
 #: can only add a reading-list item, so nothing should widen it, and the whole point of
 #: separate secrets is that revoking one does not depend on another.
-_KEY_SUPERSETS = {"mcp_key": ("mcp_key", "curate_key")}
+_KEY_SUPERSETS = {"mcp_key": ("mcp_key", "curate_key"),
+                  # `lookup_key` is the NARROWEST read credential: it reports which
+                  # pages a text mentions, with one descriptive line each, and no
+                  # page body at all. It is widened by the two keys that can already
+                  # read every page, because refusing them would be a route that
+                  # answers 501 to a credential strictly more powerful than the one
+                  # it wants — the advertised-but-always-refusing failure above.
+                  "lookup_key": ("lookup_key", "mcp_key", "curate_key")}
 
 
 def _api_auth(key_name: str = "push_key"):
@@ -4667,6 +4677,70 @@ def save_redirect():
     if res.get("duplicate"):
         return _save_done(beacon, close, url, "Already saved")
     return _save_done(beacon, close, url, "Saved to Lobotomy")
+
+
+@app.route("/api/lookup", methods=["POST", "OPTIONS"])
+def api_lookup():
+    """
+    What does this wiki already know about the things in this text?
+
+    Auth: Authorization: Bearer <lookup_key>   (mcp_key and curate_key also work)
+
+    Body (JSON):
+      text   string   The prose to read — an email body, a message, a draft.
+      limit  int      How many pages to return (default 25).
+
+    Returns {"matches": [{title, path, url, type, blurb, matched, names, count}, ...]}
+    ordered by how often the text names each page.
+
+    **This is the read route with the smallest answer in the system, and the key exists to
+    keep it that way.** It reports page titles, paths and the one descriptive line the
+    index already shows; it never returns a page body. That is what makes it safe to put
+    in a credential that sits in somebody else's cloud — a Gmail add-on's Apps Script
+    property — where `mcp_key` would be handing a third party read access to the whole
+    wiki.
+
+    GET is not offered, deliberately. A mail body belongs in a request body, not in a query
+    string that lands in nginx's access log, in `Referer` headers and in this server's own
+    slow-request line.
+    """
+    if request.method == "OPTIONS":
+        resp = make_response("", 204)
+        resp.headers["Access-Control-Allow-Origin"]  = "*"
+        resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+        return resp
+
+    ok, err = _api_auth(key_name="lookup_key")
+    if not ok:
+        return err
+
+    data = request.get_json(silent=True) or {}
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return {"error": "text is required — the prose to read",
+                "code": "NO_TEXT"}, 400
+    try:
+        limit = int(data.get("limit") or 25)
+    except (TypeError, ValueError):
+        return {"error": "limit must be a number", "code": "BAD_LIMIT"}, 400
+    limit = max(1, min(limit, 100))
+
+    t0 = time.time()
+    try:
+        out = lookup_text(text, limit=limit)
+    except Exception:
+        log.exception("api_lookup failed")
+        return {"error": "Lookup failed — see the server log", "code": "LOOKUP_FAILED"}, 500
+    out["ok"] = True
+    # Logged like an MCP call and for the same reason: without a line, "the add-on never
+    # called" and "it called and matched nothing" are indistinguishable. The TEXT is never
+    # logged — it is somebody's mail — so the line carries its size, not its content.
+    log.info("lookup: %d char(s) -> %d match(es) of %d candidate(s), %d title(s), %.0fms",
+             out.get("text_chars", 0), out.get("matches_total", 0),
+             out.get("candidates", 0), out.get("titles_checked", 0),
+             (time.time() - t0) * 1000)
+    return out
 
 
 @app.route("/api/push", methods=["POST", "OPTIONS"])

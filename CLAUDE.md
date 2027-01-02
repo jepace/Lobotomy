@@ -4508,6 +4508,128 @@ what is checkable there, with the behavioural half going through the real CLI. T
 form: **moving code moves every assertion that names its location**, and swapping grep for
 a spy only helps when the spy can reach the code that runs.
 
+### Reading this wiki's names out of somebody else's prose
+
+**`POST /api/lookup` answers "what do I already know about the things in this email?"**
+(`lookup_text`, `_lookup_canon`, `api.lookup_key`). Asked after a Gmail sidebar was built
+for another app: *"Would it make sense to do something like that for lobotomy... What
+features would be cool and useful?"*
+
+**The obvious feature needed no code, which is why it is not this one.** Saving an email to
+the reading list is `/api/push`, which already takes `content`, `title`, `author` and a
+`source` field that exists to name the calling app — so a Gmail add-on is a client of a
+route that has been there for months. And `/api/inbound-email` means forwarding already
+works with no add-on at all. **A sixth door into the reading list is the one thing not to
+build**: this file's own entry records four defects that existed only because five doors
+each had their own copy of the capture.
+
+What nothing here could answer is the inverse of `search_wiki`. That takes a query somebody
+composed; this takes prose nobody wrote for the wiki — an email, a message, a draft — and
+reports which pages it is **already about**. A wiki of 22,000 pages knows the people and
+organisations in your mail, and had no way to say so.
+
+**It reuses the autolinker's matching rather than implementing a second one, and that is
+the design rather than a shortcut.** The most-repeated bug in this file is two readers of
+one thing drifting — three readers of a lookup list, two readers of what a heading IS — and
+"does this name appear in this prose" is precisely what `_build_title_regex` answers. Four
+things come free, and the last matters most here:
+
+- The title map, sorted longest-first, so "Donald Trump" beats "Trump" for the same reason
+  a link does.
+- Aliases, because they are in that map.
+- `_esc_flex`: a curly apostrophe, an accented letter and an optional comma all match
+  exactly as they do when a link is written.
+- **Group 1.** A mail body is mostly tracking URLs, and `_BARE_URL` consumes them before
+  the title group is tried — so a page called "Meta" is not reported because a link path
+  contained `/meta/`. A hand-written matcher would have had that bug on day one, and it is
+  the same bug `_MANGLED_URL_RE` exists to clean up after.
+
+**The benchmark stopped this shipping broken, and the way it was wrong is the finding.**
+Measured on a single-vocabulary fixture — titles and prose from one word list, which this
+file records five times as the only fixture that reaches this code — a 300-word email left
+**1,411 of 1,411 titles surviving the token prefilter**, because a short text of shared
+vocabulary contains every token there is. Compiling a pattern per survivor cost **15.1s at
+2,000 pages and 50.6s at 8,000**.
+
+**The token prefilter's weakness IS a short text, and the autolinker's own answer does not
+transfer.** `_autolink` meets this with a per-LINE gate, which has no meaning for one
+unstructured text. So the gate is the phrase itself: a title cannot match unless its words
+appear **in order**, and on a canonical form that is a substring test with no regex at all.
+
+    pages    survivors   confirmed   cold      warm
+    2,000        1,411         129   15074ms -> 438ms    (34x)
+    8,000        4,638         266   50619ms -> 1043ms   (49x)
+    22,000      10,256         325             1418ms    (149ms warm)
+
+Three things the canonical form has to get right, each a silent missing match if wrong:
+
+- **Whitespace is collapsed**, because `_title_alts` joins a title's words with `\s+` and an
+  email is hard-wrapped. Without it a gate looking for "donald trump" rejects a line ending
+  in "Donald" and the match is simply gone.
+- **The comma comes off BOTH sides.** Dropping it from the text is the direction
+  `_FLEX_CHARS[","]` deliberately refuses — "Smith, Johnson" must not match a title "Smith
+  Johnson" — and it is sound here *because this is a gate*: a false positive is handed to
+  the real regex, which refuses it, so only a false NEGATIVE could lose a match.
+- **The flex families are DERIVED from `_FLEX_GROUPS`**, not listed, so the next character
+  family added to the matcher is covered with no code. `_FLEX_FAMILIES`' own reasoning.
+
+*Stated limit:* the canonical form carries no markdown, so a title one of whose words is
+already a link in the submitted text is not found. This route reads prose nobody wrote for
+the wiki, where that cannot arise; `_title_upgrade_re` is what handles it on a wiki page.
+**The gate's PRESENCE cannot be mutation-tested** — removing it makes the endpoint slower
+and not wrong, the fourth guard in this file with that property — so the mutations break its
+CORRECTNESS instead, and the saving is asserted by counting compiled patterns, never by
+timing.
+
+**One genuinely new rule, and it is `bleeding_titles.py`'s finding rather than an
+invention.** A single-word title matched in lowercase is not a mention: the wiki reports on
+itself, because a proper noun is written capitalised and a common noun is not. "we need more
+power" must not return the Power page; "Trump said" must return Trump. A multi-word title
+needs no such test — "donald trump" in a hurried email is unambiguous, and requiring a
+capital there would lose real matches. `no_autolink` pages are skipped outright, since that
+flag means the title bleeds onto ordinary prose and a lookup over an email is that problem
+in its purest form; it stays in the title map for `lookup_titles`, which needs it to prevent
+duplicate pages — a different consumer with the opposite need. *Stated limit:* a capital by
+POSITION still matches, so "Power outages again" does. Narrowing to mid-sentence capitals,
+which is what `bleeding_titles.py` does over a whole wiki, would drop a newsletter's
+headlines — the commonest thing anybody will paste in here.
+
+**`lookup_key` is a THIRD read credential, and the property it protects is that the answer
+contains no page body.** Titles, paths, types and the one descriptive line `first_desc_line`
+already gives the index and the hovercards — hoisted for exactly this reason, so three views
+cannot describe a page three ways. That is what makes it safe to paste into something you do
+not run yourself, such as a Gmail add-on's script properties, where `mcp_key` would hand
+that script read access to 22,000 pages. The result's field set is pinned by a test, because
+a field added later without thinking is how a body starts leaking one key at a time.
+
+The hierarchy runs one way: `mcp_key` and `curate_key` satisfy it, since both can already
+read every page and refusing them would be a route answering `501` to a credential strictly
+more powerful than the one it wants — the advertised-but-always-refusing failure this file
+already records. **`push_key` does not, and a mutation says so**: it rides on a phone and in
+a browser bookmark and can only add a reading-list item, so widening it is a decision rather
+than a convenience. GET is not offered, deliberately: a mail body belongs in a request body,
+not in a query string that lands in nginx's access log, in `Referer` headers and in this
+server's own slow-request line. The call is logged like an MCP call and for the same reason,
+with the text's SIZE and never its content — it is somebody's mail.
+
+**Two bugs found on the way, neither in the feature.** The settings page's JS resolved a key
+to its DOM with `const curate = which === 'curate_key'` — correct for exactly two keys, and
+for any third name it resolved to the **MCP key's own element ids**, so generating a lookup
+key would have overwritten the connector header with it and said nothing. One table keyed by
+credential now, each naming its own panel and bearer block, because `mcp_key` renders two
+code blocks and the others render one. And **a page's count double-counted its own names**:
+two names for one page nest, so "Donald Trump said it, and Trump repeated it" reported three
+mentions of a page the text names twice. A span wholly inside another span of the same page
+is the same mention found again under a shorter name — the autolinker's longest-first
+reasoning applied to counting instead of to linking. Found by a test, not by reading it.
+
+**And the grep trap again, committed inside the test written to catch a different one.** The
+assertion that the two-way boolean has not come back greps `settings.html` for
+`which === 'curate_key'` — which appears in the comment ABOVE the new table, explaining the
+bug. The test failed on correct code for describing what it forbids. It strips `//` comments
+before looking now. Ninth occurrence in this file, and the first where the offending prose
+was written in the same commit as the test.
+
 ### Reorganizing a page
 
 `update_section` refuses a rewrite that cuts a section by more than 40% (`_old_cmp >= 800
